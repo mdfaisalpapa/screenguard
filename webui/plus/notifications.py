@@ -9,7 +9,16 @@ import threading
 import time
 import urllib.request
 
-from . import blocklists, db
+from . import blocklists, db, integrations
+
+SAFESEARCH_SENTINEL = "safesearch.screenguard.local"
+YOUTUBE_STRICT_SENTINEL = "youtube-strict.screenguard.local"
+PRESET_MESSAGES = [
+    ("din", "Dinner in 5 minutes!"),
+    ("sav", "Please save your work soon."),
+    ("bed", "Time to wrap up for bed."),
+    ("hwk", "Time for homework now."),
+]
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +251,15 @@ class TelegramBotPoller:
             rows.append([{"text": f"{icon} {name} ({rem})", "callback_data": f"m:p:{short}"}])
         rows.append([
             {"text": "📊 Status", "callback_data": "m:status"},
+            {"text": "📈 7-Day Report", "callback_data": "m:week"},
+        ])
+        rows.append([
             {"text": "⏳ Requests", "callback_data": "m:reqs"},
+            {"text": "🆕 App Approvals", "callback_data": "m:appsreq"},
+        ])
+        rows.append([
+            {"text": "💻 Devices", "callback_data": "m:agents"},
+            {"text": "⚙️ Settings", "callback_data": "m:cfg"},
         ])
         rows.append([
             {"text": "🧾 Audit Log", "callback_data": "m:audit"},
@@ -268,7 +285,11 @@ class TelegramBotPoller:
                 [
                     {"text": "🔒 Lock", "callback_data": f"pl:{short}:lock"},
                     {"text": "🔓 Unlock", "callback_data": f"pl:{short}:unlock"},
-                    {"text": "🏖️ Pass 1h", "callback_data": f"pl:{short}:pass60"},
+                    {"text": "🏖️ Pass...", "callback_data": f"m:pass:{short}"},
+                ],
+                [
+                    {"text": "🎮 Apps & Limits", "callback_data": f"m:ag:{short}"},
+                    {"text": "💬 Send Msg", "callback_data": f"m:msg:{short}"},
                 ],
                 [
                     {"text": "🎁 Chore Bank", "callback_data": f"m:cb:{short}"},
@@ -276,8 +297,9 @@ class TelegramBotPoller:
                 ],
                 [
                     {"text": "📚 Focus Rules", "callback_data": f"m:fr:{short}"},
-                    {"text": "⬅️ Back", "callback_data": "m:home"},
+                    {"text": "🔄 Sync AdGuard", "callback_data": f"adg:{short}"},
                 ],
+                [{"text": "⬅️ Back", "callback_data": "m:home"}],
             ]
         }
         return text, kb
@@ -309,8 +331,140 @@ class TelegramBotPoller:
                 {"text": f"⛔ Block {cat['label']}", "callback_data": f"bl:{short}:{key}:1"},
                 {"text": "✅ Allow", "callback_data": f"bl:{short}:{key}:0"},
             ])
+        rows.append([
+            {"text": "🔎 SafeSearch ON", "callback_data": f"ss:{short}:s:1"},
+            {"text": "OFF", "callback_data": f"ss:{short}:s:0"},
+        ])
+        rows.append([
+            {"text": "▶️ YT Strict ON", "callback_data": f"ss:{short}:y:1"},
+            {"text": "OFF", "callback_data": f"ss:{short}:y:0"},
+        ])
         rows.append([{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}])
-        return f"*Category Blocklists — {name}*", {"inline_keyboard": rows}
+        return f"*Category Blocklists & SafeSearch — {name}*", {"inline_keyboard": rows}
+
+    def _pass_menu(self, pid: str, name: str) -> tuple[str, dict]:
+        short = pid[:8]
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "30m", "callback_data": f"ps:{short}:30"},
+                    {"text": "1h", "callback_data": f"ps:{short}:60"},
+                    {"text": "2h", "callback_data": f"ps:{short}:120"},
+                    {"text": "4h", "callback_data": f"ps:{short}:240"},
+                ],
+                [{"text": "End Active Pass", "callback_data": f"ps:{short}:0"}],
+                [{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}],
+            ]
+        }
+        return f"*Vacation / Temp Pass — {name}*\nChoose duration:", kb
+
+    def _msg_menu(self, pid: str, name: str) -> tuple[str, dict]:
+        short = pid[:8]
+        rows = [[{"text": label, "callback_data": f"sm:{short}:{code}"}] for code, label in PRESET_MESSAGES]
+        rows.append([{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}])
+        return f"*Send Desktop Message — {name}*", {"inline_keyboard": rows}
+
+    def _app_groups_menu(self, pid: str, name: str) -> tuple[str, dict]:
+        short = pid[:8]
+        board = self.sg.get_app_board(pid)
+        groups = board.get("groups", []) if isinstance(board, dict) else []
+        lines = [f"*Apps & Group Limits — {name}*"]
+        rows = []
+        for g in groups[:8]:
+            gid = str(g.get("id", ""))
+            gshort = gid[:8]
+            gname = g.get("name") or g.get("builtin") or gshort
+            used = int(g.get("used_today_minutes", 0) or 0)
+            lines.append(f"• {gname}: {used}m used today")
+            if gid:
+                rows.append([
+                    {"text": f"{gname} +15m", "callback_data": f"ag:{short}:{gshort}:15"},
+                    {"text": "-15m", "callback_data": f"ag:{short}:{gshort}:-15"},
+                ])
+        if not groups:
+            lines.append("No app groups reported yet.")
+        rows.append([{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}])
+        return "\n".join(lines), {"inline_keyboard": rows}
+
+    def _agents_menu(self) -> tuple[str, dict]:
+        agents = self.sg.agents()
+        lines = ["*Managed Devices*"]
+        rows = []
+        for a in agents[:8]:
+            aid = str(a.get("id", ""))
+            name = a.get("display_name") or a.get("hostname") or aid[:8]
+            online = bool(a.get("online", a.get("connected", False)))
+            ver = a.get("version") or a.get("agent_version") or ""
+            lines.append(f"{'🟢' if online else '🔴'} *{name}* {ver}".strip())
+            if aid:
+                rows.append([{"text": f"⬆️ Update {name}", "callback_data": f"au:{aid[:8]}"}])
+        if not agents:
+            lines.append("No agents paired.")
+        rows.append([{"text": "⬅️ Back", "callback_data": "m:home"}])
+        return "\n".join(lines), {"inline_keyboard": rows}
+
+    def _settings_menu(self) -> tuple[str, dict]:
+        rollover = db.get_setting("rollover_enabled", "0") == "1"
+        offline = db.get_setting("agent_offline_alert", "1") == "1"
+        low = db.get_setting("low_time_alert_minutes", "10")
+        text = (
+            "*Plus Settings*\n"
+            f"• Daily Rollover: *{'ON' if rollover else 'OFF'}*\n"
+            f"• Agent Offline Alert: *{'ON' if offline else 'OFF'}*\n"
+            f"• Low-Time Alert: *{low}m*"
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": f"Rollover: {'ON' if rollover else 'OFF'}", "callback_data": "cf:roll"},
+                    {"text": f"Offline Alert: {'ON' if offline else 'OFF'}", "callback_data": "cf:off"},
+                ],
+                [
+                    {"text": "Low: 5m", "callback_data": "cf:low:5"},
+                    {"text": "Low: 10m", "callback_data": "cf:low:10"},
+                    {"text": "Low: 15m", "callback_data": "cf:low:15"},
+                ],
+                [{"text": "🧪 Send Test Alert", "callback_data": "cf:test"}],
+                [{"text": "⬅️ Back", "callback_data": "m:home"}],
+            ]
+        }
+        return text, kb
+
+    def _week_report_menu(self) -> tuple[str, dict]:
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT profile_name, SUM(used_seconds) AS total_s, COUNT(*) AS days "
+                "FROM usage_snapshots "
+                "WHERE snap_date >= date('now', '-6 days') "
+                "GROUP BY profile_name ORDER BY profile_name"
+            ).fetchall()
+        lines = ["*7-Day Screen Time Summary*"]
+        for r in rows:
+            mins = int(r["total_s"] or 0) // 60
+            lines.append(f"• *{r['profile_name']}*: {mins // 60}h {mins % 60}m ({r['days']} day(s))")
+        if not rows:
+            lines.append("No usage snapshots recorded yet.")
+        return "\n".join(lines), {"inline_keyboard": [[{"text": "⬅️ Back", "callback_data": "m:home"}]]}
+
+    def _app_approvals_menu(self) -> tuple[str, dict]:
+        reqs = self.sg.app_requests()
+        if not reqs:
+            return "*Pending App Approvals*\nNone right now.", {"inline_keyboard": [[{"text": "⬅️ Back", "callback_data": "m:home"}]]}
+        q = reqs[0]
+        pid = str(q.get("profile_id", ""))
+        app_id = str(q.get("app_id", ""))
+        app_name = q.get("app_name") or q.get("name") or app_id
+        short = pid[:8]
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "✅ Allow", "callback_data": f"ap:{short}:a:{app_id[:20]}"},
+                    {"text": "⛔ Keep Blocked", "callback_data": f"ap:{short}:b:{app_id[:20]}"},
+                ],
+                [{"text": "⬅️ Back", "callback_data": "m:home"}],
+            ]
+        }
+        return f"*App Approval Request*\nApp: *{app_name}*\nProfile: `{short}`", kb
 
     def _focus_menu(self, pid: str, name: str) -> tuple[str, dict]:
         short = pid[:8]
@@ -387,9 +541,108 @@ class TelegramBotPoller:
                 rows = conn.execute("SELECT actor, action, target, details FROM audit_log ORDER BY id DESC LIMIT 10").fetchall()
             lines = ["*Recent Audit Log*"] + [f"• `{r['actor']}` {r['action']} {r['target']} {r['details']}" for r in rows]
             edit_pair = ("\n".join(lines) if rows else "*Audit Log*\nEmpty.", {"inline_keyboard": [[{"text": "⬅️ Back", "callback_data": "m:home"}]]})
+        elif data == "m:week":
+            edit_pair = self._week_report_menu()
+        elif data == "m:agents":
+            edit_pair = self._agents_menu()
+        elif data == "m:cfg":
+            edit_pair = self._settings_menu()
+        elif data == "m:appsreq":
+            edit_pair = self._app_approvals_menu()
         elif data == "m:csv":
             ok = self._tg_send_document(token, chat_id, "screenguard-usage.csv", self._build_csv_bytes(), "ScreenGuard usage export")
             toast = "CSV sent!" if ok else "Failed to send CSV"
+        elif len(parts) == 3 and parts[0] == "m" and parts[1] == "pass":
+            pid, name = self._pid_by_short(parts[2])
+            if pid:
+                edit_pair = self._pass_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "m" and parts[1] == "msg":
+            pid, name = self._pid_by_short(parts[2])
+            if pid:
+                edit_pair = self._msg_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "m" and parts[1] == "ag":
+            pid, name = self._pid_by_short(parts[2])
+            if pid:
+                edit_pair = self._app_groups_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "ps":
+            pid, name = self._pid_by_short(parts[1])
+            mins = int(parts[2])
+            if pid:
+                ok, info = self.sg.end_pass(pid) if mins == 0 else self.sg.give_pass(pid, mins)
+                db.log_audit("telegram", "pass", name, f"{mins}m -> {info}")
+                toast = f"{name}: {info}" if ok else f"Failed: {info}"
+                edit_pair = self._profile_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "sm":
+            pid, name = self._pid_by_short(parts[1])
+            text_map = dict(PRESET_MESSAGES)
+            msg_body = text_map.get(parts[2])
+            if pid and msg_body:
+                ok, info = self.sg.notify_profile(pid, msg_body)
+                db.log_audit("telegram", "notify", name, msg_body)
+                toast = f"Sent to {name}" if ok else f"Failed: {info}"
+                edit_pair = self._profile_menu(pid, name)
+        elif len(parts) == 4 and parts[0] == "ag":
+            pid, name = self._pid_by_short(parts[1])
+            gshort, mins = parts[2], int(parts[3])
+            if pid:
+                groups = (self.sg.get_app_board(pid) or {}).get("groups", [])
+                gid = next((str(g.get("id")) for g in groups if str(g.get("id", "")).startswith(gshort)), None)
+                if gid:
+                    ok, info = self.sg.adjust_app_group(pid, gid, mins)
+                    db.log_audit("telegram", "app_group_adjust", name, f"{mins:+d}m -> {info}")
+                    toast = info if ok else f"Failed: {info}"
+                edit_pair = self._app_groups_menu(pid, name)
+        elif len(parts) == 4 and parts[0] == "ss":
+            pid, name = self._pid_by_short(parts[1])
+            sentinel = SAFESEARCH_SENTINEL if parts[2] == "s" else YOUTUBE_STRICT_SENTINEL
+            on = parts[3] == "1"
+            if pid:
+                ok = self.sg.set_domain_blocked(pid, sentinel, on) if on else self.sg.delete_domain(pid, sentinel)
+                db.log_audit("telegram", "safesearch", name, f"{sentinel}={'on' if on else 'off'}")
+                toast = f"{'Enabled' if on else 'Disabled'} {sentinel}" if ok else "Failed"
+                edit_pair = self._blocklist_menu(pid, name)
+        elif len(parts) == 2 and parts[0] == "adg":
+            pid, name = self._pid_by_short(parts[1])
+            if pid:
+                domains = [d.get("domain", "") for d in self.sg.get_blocked_domains(pid) if d.get("enabled", True)]
+                ok, info = integrations.sync_adguard_blocked_domains(pid, domains)
+                db.log_audit("telegram", "adguard_sync", name, info)
+                toast = info
+                edit_pair = self._profile_menu(pid, name)
+        elif len(parts) == 2 and parts[0] == "au":
+            aid = next((str(a.get("id")) for a in self.sg.agents() if str(a.get("id", "")).startswith(parts[1])), None)
+            if aid:
+                ok, info = self.sg.trigger_agent_update(aid)
+                db.log_audit("telegram", "agent_update", aid[:8], info)
+                toast = info if ok else f"Failed: {info}"
+            edit_pair = self._agents_menu()
+        elif parts[0] == "cf":
+            if len(parts) == 2 and parts[1] == "roll":
+                nv = "0" if db.get_setting("rollover_enabled", "0") == "1" else "1"
+                db.set_setting("rollover_enabled", nv)
+                toast = f"Rollover {'ON' if nv == '1' else 'OFF'}"
+            elif len(parts) == 2 and parts[1] == "off":
+                nv = "0" if db.get_setting("agent_offline_alert", "1") == "1" else "1"
+                db.set_setting("agent_offline_alert", nv)
+                toast = f"Offline alert {'ON' if nv == '1' else 'OFF'}"
+            elif len(parts) == 3 and parts[1] == "low":
+                db.set_setting("low_time_alert_minutes", parts[2])
+                toast = f"Low-time alert set to {parts[2]}m"
+            elif len(parts) == 2 and parts[1] == "test":
+                notify_all("ScreenGuard Plus Test", "Test alert from Telegram Settings menu!")
+                toast = "Test alert sent!"
+            edit_pair = self._settings_menu()
+        elif len(parts) == 4 and parts[0] == "ap":
+            pid, name = self._pid_by_short(parts[1])
+            decision = "allow" if parts[2] == "a" else "block"
+            app_prefix = parts[3]
+            if pid:
+                reqs = self.sg.app_requests()
+                full_app = next((str(q.get("app_id", "")) for q in reqs if str(q.get("app_id", "")).startswith(app_prefix)), app_prefix)
+                ok, info = self.sg.decide_app_approval(pid, {"app_id": full_app, "decision": decision})
+                db.log_audit("telegram", f"app_{decision}", name, full_app)
+                toast = f"{decision.title()}: {info}" if ok else f"Failed: {info}"
+            edit_pair = self._app_approvals_menu()
         elif len(parts) == 3 and parts[0] == "m" and parts[1] == "p":
             pid, name = self._pid_by_short(parts[2])
             if pid:

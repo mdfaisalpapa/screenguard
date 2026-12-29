@@ -244,3 +244,22 @@ class ScreenGuardClient:
         did = existing[clean].get("id")
         r = self.request("DELETE", f"/profiles/{profile_id}/blocked-domains/{did}")
         return r is not None and r.ok
+
+    def get_app_board(self, profile_id: str) -> dict:
+        return self.get_json(f"/profiles/{profile_id}/apps", {}) or {}
+
+    def adjust_app_group(self, profile_id: str, group_id: str, minutes: int) -> tuple[bool, str]:
+        r = self.request(
+            "POST",
+            f"/profiles/{profile_id}/app-group-adjustments",
+            json={"group_id": group_id, "minutes": int(minutes)},
+        )
+        if r is not None and r.ok:
+            return True, f"Adjusted group {minutes:+d}m"
+        return False, (r.text[:160] if r is not None else "No response")
+
+    def trigger_agent_update(self, agent_id: str) -> tuple[bool, str]:
+        r = self.request("POST", f"/agents/{agent_id}/update")
+        if r is not None and r.ok:
+            return True, "Update triggered"
+        return False, (r.text[:160] if r is not None else "No response")
