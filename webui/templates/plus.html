@@ -1,0 +1,221 @@
+{% extends "base.html" %}
+{% block title %}ScreenGuard Plus{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+  <h2 class="h4 mb-0">ScreenGuard Plus</h2>
+  <div class="d-flex gap-2">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('plus.export_usage_csv') }}">Export CSV</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('plus.export_usage_json') }}">Export JSON</a>
+  </div>
+</div>
+
+{% if not bg_configured %}
+  <div class="alert alert-warning py-2">
+    Background automation (Telegram bot, low-time alerts, Focus Mode scheduler, rollover, daily digest) needs ScreenGuard credentials saved in <strong>Settings &amp; Integrations</strong> below.
+  </div>
+{% endif %}
+
+<div class="row g-3 mb-4">
+  {% for p in profiles %}
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <strong>{{ p.name }}</strong>
+          {% if p.locked %}<span class="badge text-bg-danger">Locked</span>{% else %}<span class="badge text-bg-success">Active</span>{% endif %}
+        </div>
+        <div class="small text-body-secondary mb-3">
+          Remaining: <strong>{{ p.remaining_min }}m</strong> · Used: {{ p.used_min }}m<br>
+          Reward Bank: <strong>{{ p.bank_min }}m</strong>
+        </div>
+        <form method="post" action="{{ url_for('plus.start_vacation', pid=p.id) }}" class="d-flex gap-2 mb-2">
+          <input type="number" name="hours" value="2" min="1" max="24" class="form-control form-control-sm" style="max-width:75px">
+          <button type="submit" class="btn btn-sm btn-outline-primary">Vacation Pass (h)</button>
+        </form>
+        <form method="post" action="{{ url_for('plus.adguard_sync', pid=p.id) }}">
+          <button type="submit" class="btn btn-sm btn-outline-secondary">Sync to AdGuard</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-md-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <h3 class="h6 mb-3">Chore / Reward Time Bank</h3>
+        <form method="post" action="{{ url_for('plus.chore_add') }}" class="mb-3">
+          <select name="profile_id" class="form-select form-select-sm mb-2" required>
+            {% for p in profiles %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
+          </select>
+          <div class="d-flex gap-2 mb-2">
+            <input type="number" name="minutes" value="15" class="form-control form-control-sm" style="max-width:90px" required>
+            <input type="text" name="reason" placeholder="Reason (e.g. Homework)" class="form-control form-control-sm">
+          </div>
+          <button type="submit" class="btn btn-sm btn-primary">Add / Adjust Bank</button>
+        </form>
+        <hr>
+        <form method="post" action="{{ url_for('plus.chore_redeem') }}" class="d-flex gap-2">
+          <select name="profile_id" class="form-select form-select-sm" required>
+            {% for p in profiles %}<option value="{{ p.id }}">{{ p.name }} ({{ p.bank_min }}m)</option>{% endfor %}
+          </select>
+          <input type="number" name="minutes" value="15" min="1" class="form-control form-control-sm" style="max-width:90px" required>
+          <button type="submit" class="btn btn-sm btn-outline-primary text-nowrap">Redeem</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-md-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <h3 class="h6 mb-3">Curated Category Blocklists</h3>
+        <form method="post" action="{{ url_for('plus.apply_blocklist') }}">
+          <select name="profile_id" class="form-select form-select-sm mb-2" required>
+            {% for p in profiles %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
+          </select>
+          <select name="category" class="form-select form-select-sm mb-3" required>
+            {% for key, cat in categories.items() %}
+              <option value="{{ key }}">{{ cat.label }} ({{ cat.domains|length }} domains)</option>
+            {% endfor %}
+          </select>
+          <div class="d-flex gap-2">
+            <button type="submit" name="action" value="block" class="btn btn-sm btn-primary">Block Category</button>
+            <button type="submit" name="action" value="unblock" class="btn btn-sm btn-outline-secondary">Unblock Category</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card mb-4">
+  <div class="card-body">
+    <h3 class="h6 mb-3">Focus / Homework Mode (Scheduled Site Blocking)</h3>
+    <form method="post" action="{{ url_for('plus.focus_add') }}" class="row g-2 mb-3">
+      <div class="col-md-2">
+        <select name="profile_id" class="form-select form-select-sm" required>
+          {% for p in profiles %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2"><input name="name" placeholder="Homework" class="form-control form-control-sm" required></div>
+      <div class="col-md-2"><input name="days" value="1,2,3,4,5" title="1=Mon..7=Sun" class="form-control form-control-sm"></div>
+      <div class="col-md-1"><input name="start_hhmm" value="16:00" class="form-control form-control-sm"></div>
+      <div class="col-md-1"><input name="end_hhmm" value="18:00" class="form-control form-control-sm"></div>
+      <div class="col-md-3"><input name="domains" placeholder="youtube.com,roblox.com" class="form-control form-control-sm" required></div>
+      <div class="col-md-1"><button type="submit" class="btn btn-sm btn-primary w-100">Add</button></div>
+    </form>
+    <div class="table-responsive">
+      <table class="table table-sm mb-0">
+        <thead><tr><th>Profile</th><th>Name</th><th>Days</th><th>Window</th><th>Domains</th><th>State</th><th></th></tr></thead>
+        <tbody>
+          {% for r in focus_rules %}
+          <tr>
+            <td>{{ r.profile_id }}</td><td>{{ r.name }}</td><td>{{ r.days }}</td>
+            <td>{{ r.start_hhmm }}–{{ r.end_hhmm }}</td><td class="text-body-secondary small">{{ r.domains }}</td>
+            <td>{% if r.active %}<span class="badge text-bg-warning">Active</span>{% else %}<span class="badge text-bg-secondary">Idle</span>{% endif %}</td>
+            <td><form method="post" action="{{ url_for('plus.focus_delete', rule_id=r.id) }}"><button class="btn btn-sm btn-outline-danger">Delete</button></form></td>
+          </tr>
+          {% else %}
+          <tr><td colspan="7" class="text-body-secondary small">No focus rules configured.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="card mb-4">
+  <div class="card-body">
+    <h3 class="h6 mb-3">Settings &amp; Integrations</h3>
+    <form method="post" action="{{ url_for('plus.save_settings') }}">
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label class="form-label small">ScreenGuard Server URL</label>
+          <input name="sg_server_url" class="form-control form-control-sm mb-2" value="{{ settings.get('sg_server_url', 'http://localhost:8080') }}">
+          <label class="form-label small">ScreenGuard Username</label>
+          <input name="sg_username" class="form-control form-control-sm mb-2" value="{{ settings.get('sg_username', 'admin') }}">
+          <label class="form-label small">ScreenGuard Password (blank keeps existing)</label>
+          <input type="password" name="sg_password" class="form-control form-control-sm mb-2">
+          <label class="form-label small">Low-Time Alert (minutes)</label>
+          <input name="low_time_alert_minutes" class="form-control form-control-sm mb-2" value="{{ settings.get('low_time_alert_minutes', '10') }}">
+          <label class="form-label small">Daily Digest Time (HH:MM, optional)</label>
+          <input name="daily_digest_hhmm" class="form-control form-control-sm mb-2" value="{{ settings.get('daily_digest_hhmm', '') }}" placeholder="21:00">
+          <div class="row g-2">
+            <div class="col"><label class="form-label small">Rollover (0/1)</label><input name="rollover_enabled" class="form-control form-control-sm" value="{{ settings.get('rollover_enabled', '0') }}"></div>
+            <div class="col"><label class="form-label small">Rollover Cap (m)</label><input name="rollover_cap_minutes" class="form-control form-control-sm" value="{{ settings.get('rollover_cap_minutes', '30') }}"></div>
+          </div>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label small">Telegram Bot Token (blank keeps existing)</label>
+          <input type="password" name="tg_bot_token" class="form-control form-control-sm mb-2">
+          <label class="form-label small">Telegram Chat ID</label>
+          <input name="tg_chat_id" class="form-control form-control-sm mb-2" value="{{ settings.get('tg_chat_id', '') }}">
+          <label class="form-label small">ntfy URL</label>
+          <input name="ntfy_url" class="form-control form-control-sm mb-2" value="{{ settings.get('ntfy_url', '') }}">
+          <label class="form-label small">Discord Webhook URL</label>
+          <input name="discord_webhook_url" class="form-control form-control-sm mb-2" value="{{ settings.get('discord_webhook_url', '') }}">
+          <label class="form-label small">AdGuard Home URL / User / Pass / Map</label>
+          <input name="adguard_url" class="form-control form-control-sm mb-1" placeholder="http://127.0.0.1:3000" value="{{ settings.get('adguard_url', '') }}">
+          <div class="row g-1 mb-2">
+            <div class="col"><input name="adguard_user" class="form-control form-control-sm" placeholder="admin" value="{{ settings.get('adguard_user', '') }}"></div>
+            <div class="col"><input type="password" name="adguard_pass" class="form-control form-control-sm" placeholder="pass"></div>
+            <div class="col"><input name="adguard_client_map" class="form-control form-control-sm" placeholder="1=127.0.0.2" value="{{ settings.get('adguard_client_map', '') }}"></div>
+          </div>
+          <label class="form-label small">Home Assistant URL / Token</label>
+          <div class="row g-1">
+            <div class="col"><input name="ha_url" class="form-control form-control-sm" placeholder="http://homeassistant.local:8123" value="{{ settings.get('ha_url', '') }}"></div>
+            <div class="col"><input type="password" name="ha_token" class="form-control form-control-sm" placeholder="token"></div>
+          </div>
+        </div>
+      </div>
+      <div class="d-flex gap-2 mt-3">
+        <button type="submit" class="btn btn-sm btn-primary">Save Settings</button>
+      </div>
+    </form>
+    <form method="post" action="{{ url_for('plus.test_notify') }}" class="mt-2">
+      <button type="submit" class="btn btn-sm btn-outline-secondary">Send Test Notification</button>
+    </form>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-md-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <h3 class="h6 mb-2">Recent Usage Snapshots</h3>
+        <table class="table table-sm mb-0">
+          <thead><tr><th>Date</th><th>Profile</th><th>Used</th><th>Left</th></tr></thead>
+          <tbody>
+            {% for s in snapshots[:15] %}
+            <tr><td>{{ s.snap_date }}</td><td>{{ s.profile_name }}</td><td>{{ s.used_seconds // 60 }}m</td><td>{{ s.remaining_seconds // 60 }}m</td></tr>
+            {% else %}
+            <tr><td colspan="4" class="text-body-secondary small">No snapshots captured yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <h3 class="h6 mb-2">Audit Log</h3>
+        <table class="table table-sm mb-0">
+          <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
+          <tbody>
+            {% for a in audit[:15] %}
+            <tr><td class="small text-body-secondary">{{ a.created_at|sgp_fmt_ts }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td><td class="small text-body-secondary">{{ a.target }} {{ a.details }}</td></tr>
+            {% else %}
+            <tr><td colspan="4" class="text-body-secondary small">No audit events yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

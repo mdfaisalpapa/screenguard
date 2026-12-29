@@ -4,8 +4,8 @@ This branch (`custom-features`) extends `adambie/screenguard` (`v0.10.38`) while
 
 ## Included right now (verified)
 
-### 1. Tier 1 Companion — `extras/screenguard-plus/`
-Runs alongside ScreenGuard using `/api/v1` (no Rust rebuild required):
+### 1. ScreenGuard Plus (inbuilt in Web UI at `/plus`) — `webui/plus/`
+Integrated directly into `webui/app.py` as a Flask Blueprint sharing ScreenGuard's login session & Bootstrap light/dark theme (**no separate port `5055` service required**). Standalone copy also kept in `extras/screenguard-plus/`:
 - Multi-channel notifications: **Telegram**, **ntfy**, **Discord**, **Gotify**
 - Interactive **Telegram bot**: one-tap `+15m` / `+30m` / `Decline` buttons for time requests & low-time alerts, plus `/status`, `/add`, `/lock`, `/unlock`, `/pass`
 - **Daily summary digest** (configurable `HH:MM`)

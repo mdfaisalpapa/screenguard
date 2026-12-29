@@ -1255,6 +1255,12 @@ def delete_user(user_id):
     return redirect(url_for("manage_users"))
 
 
+# ── ScreenGuard Plus (inbuilt Tier 1 features) ────────────────────────────────
+
+from plus import init_plus as _init_plus
+_init_plus(app)
+
+
 # ── run ───────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
