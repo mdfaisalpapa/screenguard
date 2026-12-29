@@ -152,8 +152,8 @@
         <div class="col-md-6">
           <label class="form-label small">Telegram Bot Token (blank keeps existing)</label>
           <input type="password" name="tg_bot_token" class="form-control form-control-sm mb-2">
-          <label class="form-label small">Telegram Chat ID</label>
-          <input name="tg_chat_id" class="form-control form-control-sm mb-2" value="{{ settings.get('tg_chat_id', '') }}">
+          <label class="form-label small">Telegram Chat ID(s) (comma-separated)</label>
+          <input name="tg_chat_id" class="form-control form-control-sm mb-2" value="{{ settings.get('tg_chat_id', '') }}" placeholder="83726511,123456789">
           <label class="form-label small">ntfy URL</label>
           <input name="ntfy_url" class="form-control form-control-sm mb-2" value="{{ settings.get('ntfy_url', '') }}">
           <label class="form-label small">Discord Webhook URL</label>

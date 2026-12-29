@@ -16,31 +16,43 @@ def _cfg(key: str, env_key: str) -> str:
     return (db.get_setting(key, "") or os.environ.get(env_key, "")).strip()
 
 
-def send_telegram(title: str, message: str, reply_markup: dict | None = None) -> tuple[bool, str]:
+def _chat_ids() -> list[str]:
+    raw = _cfg("tg_chat_id", "TG_CHAT_ID")
+    return [c.strip() for c in raw.split(",") if c.strip()]
+
+
+def send_telegram(title: str, message: str, reply_markup: dict | None = None, chat_ids: list[str] | None = None) -> tuple[bool, str]:
     token = _cfg("tg_bot_token", "TG_BOT_TOKEN")
-    chat_id = _cfg("tg_chat_id", "TG_CHAT_ID")
-    if not token or not chat_id:
+    targets = chat_ids if chat_ids is not None else _chat_ids()
+    if not token or not targets:
         return False, "Telegram not configured"
-    payload: dict = {
-        "chat_id": chat_id,
-        "text": f"*{title}*\n{message}",
-        "parse_mode": "Markdown",
-        "disable_web_page_preview": True,
-    }
-    if reply_markup:
-        payload["reply_markup"] = reply_markup
-    try:
-        req = urllib.request.Request(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            return resp.status == 200, "Telegram sent"
-    except Exception as e:
-        logger.warning("Telegram send error: %s", e)
-        return False, str(e)
+    sent = 0
+    last_err = ""
+    for chat_id in targets:
+        payload: dict = {
+            "chat_id": chat_id,
+            "text": f"*{title}*\n{message}",
+            "parse_mode": "Markdown",
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        try:
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if resp.status == 200:
+                    sent += 1
+        except Exception as e:
+            last_err = str(e)
+            logger.warning("Telegram send error for chat %s: %s", chat_id, e)
+    if sent > 0:
+        return True, f"Telegram sent ({sent}/{len(targets)})"
+    return False, last_err or "Telegram send failed"
 
 
 def send_ntfy(title: str, message: str) -> tuple[bool, str]:
@@ -163,8 +175,8 @@ class TelegramBotPoller:
         offset = int(db.get_state("tg_offset", 0) or 0)
         while not self._stop.is_set():
             token = _cfg("tg_bot_token", "TG_BOT_TOKEN")
-            allowed_chat = _cfg("tg_chat_id", "TG_CHAT_ID")
-            if not token or not allowed_chat:
+            allowed_chats = set(_chat_ids())
+            if not token or not allowed_chats:
                 self._stop.wait(10)
                 continue
 
@@ -178,15 +190,15 @@ class TelegramBotPoller:
                 db.set_state("tg_offset", offset)
                 try:
                     if "callback_query" in upd:
-                        self._handle_callback(token, allowed_chat, upd["callback_query"])
+                        self._handle_callback(token, allowed_chats, upd["callback_query"])
                     elif "message" in upd:
-                        self._handle_message(token, allowed_chat, upd["message"])
+                        self._handle_message(token, allowed_chats, upd["message"])
                 except Exception as e:
                     logger.warning("Telegram update error: %s", e)
 
-    def _handle_callback(self, token: str, allowed_chat: str, cb: dict):
+    def _handle_callback(self, token: str, allowed_chats: set[str], cb: dict):
         chat_id = str(cb.get("message", {}).get("chat", {}).get("id", ""))
-        if chat_id != str(allowed_chat):
+        if chat_id not in allowed_chats:
             return
         cb_id = cb.get("id")
         data = cb.get("data", "")
@@ -237,9 +249,9 @@ class TelegramBotPoller:
             return matches[0]
         return None, ""
 
-    def _handle_message(self, token: str, allowed_chat: str, msg: dict):
+    def _handle_message(self, token: str, allowed_chats: set[str], msg: dict):
         chat_id = str(msg.get("chat", {}).get("id", ""))
-        if chat_id != str(allowed_chat):
+        if chat_id not in allowed_chats:
             return
         text = (msg.get("text") or "").strip()
         if not text.startswith("/"):
