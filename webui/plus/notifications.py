@@ -278,10 +278,13 @@ class TelegramBotPoller:
                 pid = str(p.get("id"))
                 name = p.get("display_name") or p.get("name") or pid
                 st = self.sg.profile_status(pid) or {}
-                rem = int(st.get("remaining_seconds", 0) or 0) // 60
-                used = int(st.get("used_seconds", 0) or 0) // 60
-                locked = "🔒" if st.get("locked") or st.get("is_locked") else "🟢"
-                lines.append(f"{locked} *{name}*: {rem}m left ({used}m used)")
+                rem = int(st.get("remaining_minutes", 0) or 0)
+                used = int(st.get("used_minutes", 0) or 0)
+                locked = "🔒" if st.get("locked") else "🟢"
+                if st.get("unlimited"):
+                    lines.append(f"{locked} *{name}*: unlimited ({used}m used)")
+                else:
+                    lines.append(f"{locked} *{name}*: {rem}m left ({used}m used)")
             send_telegram("ScreenGuard Status", "\n".join(lines))
         elif cmd == "/add" and len(parts) >= 3:
             pid, pname = self._resolve_profile(parts[1])

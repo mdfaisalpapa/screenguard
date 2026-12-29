@@ -10,6 +10,37 @@ import requests
 logger = logging.getLogger(__name__)
 
 
+def parse_status(raw: dict) -> dict:
+    """Normalize ScreenGuard v1 /profiles/{id}/status into flat fields."""
+    profile = raw.get("profile", raw) if isinstance(raw, dict) else {}
+    today = profile.get("today", raw) if isinstance(profile, dict) else {}
+    limit_min = today.get("limit_minutes")
+    unlimited = limit_min is None and "limit_minutes" in today
+    rem_min = today.get("remaining_minutes")
+    used_min = today.get("used_minutes", 0) or 0
+    enforce = today.get("enforce", "")
+    locked = (enforce == "lock") or bool(today.get("parent_lock")) or bool(today.get("locked") or today.get("is_locked"))
+    if rem_min is None and "remaining_seconds" in today:
+        rem_min = int(today.get("remaining_seconds", 0) or 0) // 60
+    if "used_seconds" in today and not today.get("used_minutes"):
+        used_min = int(today.get("used_seconds", 0) or 0) // 60
+    rem_min = max(0, int(rem_min or 0))
+    used_min = max(0, int(used_min or 0))
+    limit_i = int(limit_min or 0)
+    return {
+        "remaining_minutes": rem_min,
+        "used_minutes": used_min,
+        "limit_minutes": limit_i,
+        "remaining_seconds": rem_min * 60,
+        "used_seconds": used_min * 60,
+        "limit_seconds": limit_i * 60,
+        "unlimited": unlimited,
+        "locked": locked,
+        "enforce": enforce,
+        "adjustments_minutes": int(today.get("adjustments_minutes", 0) or 0),
+    }
+
+
 class ScreenGuardClient:
     def __init__(
         self,
@@ -110,7 +141,10 @@ class ScreenGuardClient:
         return data.get("profiles", []) if isinstance(data, dict) else []
 
     def profile_status(self, profile_id: str) -> dict | None:
-        return self.get_json(f"/profiles/{profile_id}/status")
+        raw = self.get_json(f"/profiles/{profile_id}/status")
+        if not raw:
+            return None
+        return parse_status(raw)
 
     def agents(self) -> list[dict]:
         data = self.get_json("/agents", {})

@@ -108,9 +108,10 @@ def dashboard():
         profile_cards.append({
             "id": pid,
             "name": p.get("display_name") or p.get("name") or pid,
-            "remaining_min": max(0, int(st.get("remaining_seconds", 0) or 0) // 60),
-            "used_min": max(0, int(st.get("used_seconds", 0) or 0) // 60),
-            "locked": bool(st.get("locked") or st.get("is_locked")),
+            "remaining_min": int(st.get("remaining_minutes", 0) or 0),
+            "used_min": int(st.get("used_minutes", 0) or 0),
+            "unlimited": bool(st.get("unlimited")),
+            "locked": bool(st.get("locked")),
             "bank_min": balances.get(pid, 0),
         })
 

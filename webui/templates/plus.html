@@ -26,7 +26,7 @@
           {% if p.locked %}<span class="badge text-bg-danger">Locked</span>{% else %}<span class="badge text-bg-success">Active</span>{% endif %}
         </div>
         <div class="small text-body-secondary mb-3">
-          Remaining: <strong>{{ p.remaining_min }}m</strong> · Used: {{ p.used_min }}m<br>
+          Remaining: <strong>{% if p.unlimited %}Unlimited{% else %}{{ p.remaining_min }}m{% endif %}</strong> · Used: {{ p.used_min }}m<br>
           Reward Bank: <strong>{{ p.bank_min }}m</strong>
         </div>
         <form method="post" action="{{ url_for('plus.start_vacation', pid=p.id) }}" class="d-flex gap-2 mb-2">
