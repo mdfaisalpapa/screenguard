@@ -1,6 +1,8 @@
-# ScreenGuard
+# ScreenGuard (Custom Fork)
 
 Parental controls for Linux computers. Set how long and when each child may use the computer, which apps and games they can play and for how long, and which websites are off limits — from a web page on your own network or from your phone.
+
+> **Fork notice (`mdfaisalpapa/screenguard`, branch `custom-features`):** This fork extends upstream [adambie/screenguard](https://github.com/adambie/screenguard) (`v0.10.38`) with inbuilt **ScreenGuard Plus** (`/plus`), SafeSearch DNS, break reminders, configurable save-your-work window, fork-safe auto-updates, audit API, UniFi integration, Debian packaging, and Proxmox LXC scripts. See **[Fork features](#fork-features-custom-features-branch)** and [FORK_CUSTOMIZATIONS.md](FORK_CUSTOMIZATIONS.md).
 
 A small server keeps the rules; an agent on each child's computer enforces them, even while offline. Self-hosted, open source, with no data leaving your network unless you choose the hosted service.
 
@@ -16,6 +18,7 @@ A small server keeps the rules; an agent on each child's computer enforces them,
 **Contents**
 
 - **[Features](#features)** — [screen time](#screen-time-today) · [limits and time windows](#daily-limits-and-time-windows) · [apps and games](#apps-and-games) · [new apps](#blocking-new-apps) · [web pages](#web-pages) · [reports](#app-usage-reports) · [what the child sees](#what-the-child-sees)
+- **[Fork features](#fork-features-custom-features-branch)** — [ScreenGuard Plus (`/plus`)](#screenguard-plus-inbuilt-at-plus) · [configuration](#fork-configuration) · [build & sync](#building-and-syncing-this-fork)
 - **[Getting started](#getting-started)** — [install the server](#1-install-the-server) · [install the agent](#2-install-the-agent-on-the-childs-computer) · [first setup](#3-set-up-in-the-web-ui)
 - **[Architecture](#architecture)** and [more documentation](#more-documentation)
 
@@ -102,6 +105,91 @@ A click on the icon, or **Show my time** in its menu, opens a small window with 
 
 ---
 
+# Fork Features (`custom-features` branch)
+
+### ScreenGuard Plus (inbuilt at `/plus`)
+
+Integrated directly into the main Flask Web UI (`webui/plus/`, accessible via the **Plus** link in the navbar on port `5000` — no separate service or password required):
+
+- **Multi-channel alerts:** Telegram, ntfy, Discord webhooks, and Gotify
+- **Interactive Telegram bot:** one-tap `+15m` / `+30m` / `Decline` buttons for time requests and low-time alerts, plus `/status`, `/add`, `/lock`, `/unlock`, and `/pass`
+- **Daily summary digest** (configurable `HH:MM`)
+- **Chore / Reward time bank** (earn bonus minutes and redeem directly to ScreenGuard)
+- **Daily rollover** (optional, capped unused minutes carried forward)
+- **Curated category blocklists** (Social Media, Gaming, Video & Streaming, Chat & Messaging, AI Chatbots)
+- **Focus / Homework Mode** (time-windowed domain blocking)
+- **Vacation / Exception pass** (wraps ScreenGuard's `/pass` with auto-expiry tracking)
+- **AdGuard Home sync** (pushes per-profile blocked domains)
+- **Home Assistant REST sensor push** (`sensor.screenguard_<profile>_remaining_minutes`)
+- **Agent offline / tamper alerts**, **usage snapshots**, **CSV/JSON export** (`/plus/export/usage.csv`, `/plus/export/usage.json`), and **audit log**
+
+*(A standalone copy is also kept under `extras/screenguard-plus/` if you ever want to run it separately on port `5055`.)*
+
+### Rust & Community Fork Additions
+
+- **Fork-safe updates (`update_repo` / `SCREENGUARD_REPO`):** prevents remote updates from overwriting this fork with upstream releases (`ptrsmk` `6ee31b9`).
+- **Configurable "save your work" window:** per-profile `save_window_seconds` (default `30s`, server schema **v23**) with critical warning before locking (`ptrsmk` `2de42a2`).
+- **SafeSearch & YouTube Restricted Mode DNS rewriting:** CNAME redirects inside `agent/dns_proxy.rs` for Google, YouTube (moderate or strict), Bing, and DuckDuckGo.
+- **Break reminders (20-20-20 / Pomodoro):** continuous-usage tracking wired into `heartbeat.rs` with desktop notifications.
+- **Server-side audit API:** `audit_events` table initialized on startup and exposed at `GET /api/v1/audit` (plus `ParentRole` RBAC helper).
+- **UniFi network insight & internet policy:** discovery and profile-based rules (`MrLuto` `adb9065`, see [docs/unifi-integratie.md](docs/unifi-integratie.md)).
+- **Packaging & automation:** Debian `.deb` installer wrapper (`packaging/`, `dist/`), Proxmox LXC scripts ([deploy/proxmox/README.md](deploy/proxmox/README.md)), and daily upstream sync workflow (`.github/workflows/sync-upstream.yml`).
+- **Standalone/reference modules (unit-tested, ready to wire if needed):** `agent/src/site_schedules.rs`, `server/src/shared_quota.rs`, `common/src/access.rs`, and [docs/pam.md](docs/pam.md).
+
+## Fork Configuration
+
+### SafeSearch / YouTube Restricted Mode
+Add these sentinel entries to a profile's **Restricted** web pages list (no DB migration required):
+- `safesearch.screenguard.local` — enforces SafeSearch on Google, Bing, DuckDuckGo, and moderate Restricted Mode on YouTube
+- `youtube-strict.screenguard.local` — switches YouTube to strict Restricted Mode (`restrict.youtube.com`)
+
+### Agent options (`/etc/screenguard/agent.toml`)
+```toml
+# Update from this fork instead of upstream
+update_repo = "mdfaisalpapa/screenguard"
+
+# Optional break reminders (0 = disabled)
+break_interval_minutes = 0
+break_duration_minutes = 5
+```
+
+### Web UI / Plus options
+Open `http://<server-ip>:5000/plus` and fill in **Settings & Integrations** (or set env vars `SERVER_URL`, `SG_USERNAME`, `SG_PASSWORD`, `SGP_DB_PATH`, `SGP_DISABLE_WORKERS=1`).
+
+## Building and Syncing This Fork
+
+### Build & test locally
+Requires Rust (`rustup`, stable toolchain):
+```bash
+git clone -b custom-features https://github.com/mdfaisalpapa/screenguard.git
+cd screenguard
+cargo check -p common -p server -p agent
+cargo test -p agent
+cargo test -p server
+```
+
+### Run the integrated Web UI (with `/plus`)
+```bash
+cd webui
+python3 -m venv venv
+./venv/bin/pip install -r requirements.txt
+SERVER_URL=http://localhost:8090 ./venv/bin/python app.py
+```
+
+### Keep synced with upstream (`adambie/screenguard`)
+Keep `main` matching upstream and merge/rebase it into `custom-features`:
+```bash
+git remote add upstream https://github.com/adambie/screenguard.git  # once
+git fetch upstream
+git checkout main
+git merge --ff-only upstream/main
+git checkout custom-features
+git merge main
+git push origin custom-features
+```
+
+---
+
 # Getting started
 
 A basic home setup: the server and web UI on one always-on Linux machine (or one of the family computers), and the agent on each child's computer, all on the same network.
@@ -171,14 +259,15 @@ The agent and the protocol are both in this repository: [what the agent sends an
 
 ## More documentation
 
+- [FORK_CUSTOMIZATIONS.md](FORK_CUSTOMIZATIONS.md) — detailed list of fork features, ported commits, and notes
 - [docs/install.md](docs/install.md) — installer options, Docker, Postgres, firewall, configuration, logs, re-pairing
 - [docs/how-it-works.md](docs/how-it-works.md) — what the agent sends and accepts, locking, app recognition and limits, blocking new apps, web page blocking
+- [docs/unifi-integratie.md](docs/unifi-integratie.md) — UniFi discovery, profile-linked internet rules, setup and API permissions
+- [docs/pam.md](docs/pam.md) — PAM login integration notes
+- [deploy/proxmox/README.md](deploy/proxmox/README.md) — Proxmox LXC deployment guide
 - [docs/cloud.md](docs/cloud.md) — using the hosted service
 - [screenguard-mobile](https://github.com/adambie/screenguard-mobile) — the Android app
 
 ## License
 
 GPL-3.0 — see [LICENSE](LICENSE).
-
-For UniFi discovery, profile-linked internet rules, setup and required API permissions,
-see [UniFi integration](docs/unifi-integratie.md). Enforcement defaults to preview mode.
