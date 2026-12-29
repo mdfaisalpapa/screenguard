@@ -52,6 +52,9 @@ impl Db {
         let _ = self.conn.execute_batch(
             "ALTER TABLE cached_enforcement ADD COLUMN parent_lock_until INTEGER",
         );
+        let _ = self.conn.execute_batch(
+            "ALTER TABLE cached_enforcement ADD COLUMN save_window_seconds INTEGER NOT NULL DEFAULT 30",
+        );
         // Experimental cloud mode: records which cloud account (email) this
         // pairing is bound to. NULL for self-hosted / local-network pairings.
         let _ = self.conn.execute_batch(
@@ -229,6 +232,7 @@ impl Db {
                 lockout_grace_minutes   INTEGER NOT NULL DEFAULT 5,
                 warning_thresholds      TEXT NOT NULL DEFAULT '15,5,1',
                 preserve_tasks_on_lock  INTEGER NOT NULL DEFAULT 0,
+                save_window_seconds     INTEGER NOT NULL DEFAULT 30,
                 PRIMARY KEY (local_uid)
             );
 
@@ -516,8 +520,8 @@ impl Db {
             tx.execute(
                 "INSERT OR REPLACE INTO cached_enforcement
                  (local_uid, lockout_grace_minutes, warning_thresholds, language, preserve_tasks_on_lock,
-                  parent_locked, parent_lock_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                  parent_locked, parent_lock_until, save_window_seconds)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     u.local_uid,
                     u.lockout_grace_minutes,
@@ -530,6 +534,7 @@ impl Db {
                     u.preserve_tasks_on_lock,
                     u.parent_lock.is_some(),
                     u.parent_lock.and_then(|l| l.until),
+                    u.save_window_seconds,
                 ],
             )?;
 
@@ -1195,6 +1200,7 @@ pub struct CachedEnforcement {
     pub preserve_tasks_on_lock: bool,
     /// A parent's lock (#28), as last received from the server.
     pub parent_lock: Option<common::models::ParentLock>,
+    pub save_window_seconds: u32,
 }
 
 impl CachedEnforcement {
@@ -1213,6 +1219,7 @@ impl Default for CachedEnforcement {
             language: "en".to_string(),
             preserve_tasks_on_lock: false,
             parent_lock: None,
+            save_window_seconds: 30,
         }
     }
 }
@@ -1259,13 +1266,13 @@ impl Db {
     }
 
     pub fn get_cached_enforcement(&self, uid: u32) -> Result<CachedEnforcement> {
-        let (grace, thresholds_str, language, preserve_tasks, parent_locked, parent_until): (u32, String, String, bool, bool, Option<i64>) = self.conn.query_row(
+        let (grace, thresholds_str, language, preserve_tasks, parent_locked, parent_until, save_window): (u32, String, String, bool, bool, Option<i64>, u32) = self.conn.query_row(
             "SELECT lockout_grace_minutes, warning_thresholds, language, preserve_tasks_on_lock,
-                    parent_locked, parent_lock_until
+                    parent_locked, parent_lock_until, save_window_seconds
              FROM cached_enforcement WHERE local_uid = ?1",
             params![uid],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-        ).unwrap_or((5, "15,5,1".to_string(), "en".to_string(), false, false, None));
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+        ).unwrap_or((5, "15,5,1".to_string(), "en".to_string(), false, false, None, 30));
 
         let thresholds = thresholds_str
             .split(',')
@@ -1278,6 +1285,7 @@ impl Db {
             language,
             preserve_tasks_on_lock: preserve_tasks,
             parent_lock: parent_locked.then_some(common::models::ParentLock { until: parent_until }),
+            save_window_seconds: save_window,
         })
     }
 
@@ -1366,6 +1374,7 @@ mod tests {
             adjustment_message: None,
             lockout_grace_minutes: 5,
             preserve_tasks_on_lock,
+            save_window_seconds: 30,
             warning_thresholds_minutes: vec![15, 5, 1],
             language: "en".to_string(),
             blocked_domains: Vec::new(),
@@ -1422,6 +1431,7 @@ mod tests {
         db.migrate().unwrap();
 
         assert!(!db.get_cached_enforcement(1000).unwrap().preserve_tasks_on_lock);
+        assert_eq!(db.get_cached_enforcement(1000).unwrap().save_window_seconds, 30);
     }
 
     // Regression test for #17: after the first reconnect of the day marks a

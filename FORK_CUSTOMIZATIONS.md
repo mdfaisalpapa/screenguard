@@ -20,10 +20,12 @@ Runs alongside ScreenGuard using `/api/v1` (no Rust rebuild required):
 - **Usage snapshots & CSV / JSON export** (`/export/usage.csv`, `/export/usage.json`)
 - **Audit log** of web UI, Telegram, and scheduler actions
 
-### 2. Cleanly cherry-picked commits from community forks
+### 2. Cleanly cherry-picked & ported commits from community forks
 - **`.github/workflows/sync-upstream.yml`** (from `ptrsmk/screenguard` `3c44bce`): Daily GitHub Action to sync `main` with `adambie/screenguard`
 - **`packaging/` + `dist/` + `docs/install.md`** (from `tserra30/screenguard` `222e5fc`): Debian (`.deb`) installer wrapper package
 - **`deploy/proxmox/`** (from `ptrsmk/screenguard` `46261fa`, `055fa1a`, `14e9913`): Proxmox LXC install, update, and rollback scripts + full deployment guide
+- **`update_repo` / `SCREENGUARD_REPO`** (ported from `ptrsmk/screenguard` `6ee31b9`): Configurable release repo so agents & `install.sh` update from this fork instead of being overwritten by upstream
+- **Configurable "save your work" window before lock** (ported from `ptrsmk/screenguard` `2de42a2`, server schema **v23**): Per-profile `save_window_seconds` (default 30s) with critical warning & Web UI setting
 
 ## Fork features already present in upstream `main` (`v0.10.38`)
 Verified directly in the repo — no cherry-pick needed:
@@ -37,8 +39,6 @@ Verified `cargo check -p common -p server -p agent` passes on this machine (`rus
 
 | Source fork | Commit | Feature |
 |---|---|---|
-| `ptrsmk/screenguard` | `6ee31b9` | Configurable `update_repo` / `SCREENGUARD_REPO` so agents update from this fork |
-| `ptrsmk/screenguard` | `2de42a2` | Configurable "save your work" window before lock |
 | `davidbrisebois/screenguard` | `230d3c7` | Native glibc PAM module (`crates/pam`), per-account exemptions, WS sleep/resume |
 | `MrLuto/screenguard` | `adb9065` | UniFi network insight & profile-based internet policy |
 | `MrLuto/screenguard` | `5b91b02` | Windows agent + shared `agent-core` refactor (169 commits behind upstream) |

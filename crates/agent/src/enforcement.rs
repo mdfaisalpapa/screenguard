@@ -170,11 +170,60 @@ pub fn forget_sign_out(uid: u32) {
     SIGNED_OUT.lock().expect("not poisoned").remove(&uid);
 }
 
+/// UIDs currently in their "save your work" window. The heartbeat's re-lock loop skips
+/// them, otherwise it would lock the screen within ~10 s and cut the window short.
+static SAVE_WINDOW: std::sync::Mutex<BTreeSet<u32>> = std::sync::Mutex::new(BTreeSet::new());
+
+pub fn in_save_window(uid: u32) -> bool {
+    SAVE_WINDOW.lock().map(|s| s.contains(&uid)).unwrap_or(false)
+}
+
+/// Marks `uid` as being in its save window until dropped.
+struct SaveWindowGuard(u32);
+
+impl SaveWindowGuard {
+    fn enter(uid: u32) -> Self {
+        if let Ok(mut s) = SAVE_WINDOW.lock() {
+            s.insert(uid);
+        }
+        SaveWindowGuard(uid)
+    }
+}
+
+impl Drop for SaveWindowGuard {
+    fn drop(&mut self) {
+        if let Ok(mut s) = SAVE_WINDOW.lock() {
+            s.remove(&self.0);
+        }
+    }
+}
+
+/// What happens between "time is up" and the lock.
+#[derive(Debug, PartialEq, Eq)]
+enum PreLock {
+    /// Critical "save your work now" warning, session stays usable for this long.
+    SaveWindow(u32),
+    /// The short courtesy notice (no save window configured).
+    Notice,
+    /// Lock at once.
+    Immediate,
+}
+
+fn pre_lock(save_window_seconds: u32, grace_minutes: u32) -> PreLock {
+    if save_window_seconds > 0 {
+        PreLock::SaveWindow(save_window_seconds)
+    } else if should_warn_before_lock(grace_minutes) {
+        PreLock::Notice
+    } else {
+        PreLock::Immediate
+    }
+}
+
 /// Locks the sessions again, for someone who got past the lock screen. Not for
 /// a user without a password: they are on their way to being signed out, and
 /// need the screen to save their work.
 pub async fn relock(uid: u32, db: &Arc<Mutex<Db>>) -> Result<()> {
-    if crate::users::is_passwordless(uid) {
+    if crate::users::is_passwordless(uid) || in_save_window(uid) {
         return Ok(());
     }
     let session_ids = db.lock().await.get_all_session_ids(uid)?;
@@ -230,12 +279,19 @@ pub async fn execute_lock(
     locked_uids: &Arc<Mutex<HashSet<u32>>>,
 ) -> Result<bool> {
     let flow = start_lock_flow(uid);
-    let (session_ids, grace_minutes, language, preserve_tasks, parent_locked) = {
+    let (session_ids, grace_minutes, language, preserve_tasks, parent_locked, save_window) = {
         let db = db.lock().await;
         let sessions = db.get_all_session_ids(uid)?;
         let enforcement = db.get_cached_enforcement(uid)?;
         let parent_locked = enforcement.parent_locked_now();
-        (sessions, enforcement.lockout_grace_minutes, enforcement.language, enforcement.preserve_tasks_on_lock, parent_locked)
+        (
+            sessions,
+            enforcement.lockout_grace_minutes,
+            enforcement.language,
+            enforcement.preserve_tasks_on_lock,
+            parent_locked,
+            enforcement.save_window_seconds,
+        )
     };
     // A parent's lock (#28) is a pause, not "time is up": the session is never
     // ended, whatever "keep apps and tasks running" says.
@@ -251,32 +307,58 @@ pub async fn execute_lock(
     }
 
     // Final warning before the screen locks.
-    if should_warn_before_lock(grace_minutes) {
-        let title = if parent_locked {
-            crate::i18n::notif_parent_lock_title(&language)
-        } else {
-            crate::i18n::notif_lock_title(&language)
-        };
-        // critical (#48), and in place of the last warning so it isn't queued behind it
-        crate::dbus::send_time_notice(
-            uid,
-            crate::dbus::TIME_CHANNEL,
-            title,
-            crate::i18n::notif_lock_body(&language),
-            crate::dbus::warning_style(0),
-        ).await;
-        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-        // Unlock, extra time or a pass during the warning: don't lock after all,
-        // nothing would unlock the screen again.
-        let armed = locked_uids.lock().await.contains(&uid);
-        match lock_flow_state(uid, flow, armed) {
-            LockFlow::Superseded => return Ok(false),
-            LockFlow::Lifted => {
-                tracing::info!("uid={uid}: lock lifted during the warning — not locking");
-                return Ok(true);
+    let title = if parent_locked {
+        crate::i18n::notif_parent_lock_title(&language)
+    } else {
+        crate::i18n::notif_lock_title(&language)
+    };
+    match pre_lock(save_window, grace_minutes) {
+        PreLock::SaveWindow(secs) => {
+            let _guard = SaveWindowGuard::enter(uid);
+            tracing::info!("uid={uid}: time is up, {secs} s to save work before the lock");
+            crate::dbus::send_time_notice(
+                uid,
+                crate::dbus::TIME_CHANNEL,
+                title,
+                &crate::i18n::notif_save_body(&language, secs),
+                crate::dbus::warning_style(0),
+            ).await;
+            tokio::time::sleep(std::time::Duration::from_secs(secs as u64)).await;
+            let armed = locked_uids.lock().await.contains(&uid);
+            match lock_flow_state(uid, flow, armed) {
+                LockFlow::Superseded => return Ok(false),
+                LockFlow::Lifted => {
+                    tracing::info!("uid={uid}: lock lifted during the save window — not locking");
+                    return Ok(true);
+                }
+                LockFlow::Current => {}
             }
-            LockFlow::Current => {}
         }
+        PreLock::Notice => {
+            crate::dbus::send_time_notice(
+                uid,
+                crate::dbus::TIME_CHANNEL,
+                title,
+                crate::i18n::notif_lock_body(&language),
+                crate::dbus::warning_style(0),
+            ).await;
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            let armed = locked_uids.lock().await.contains(&uid);
+            match lock_flow_state(uid, flow, armed) {
+                LockFlow::Superseded => return Ok(false),
+                LockFlow::Lifted => {
+                    tracing::info!("uid={uid}: lock lifted during the warning — not locking");
+                    return Ok(true);
+                }
+                LockFlow::Current => {}
+            }
+        }
+        PreLock::Immediate => {}
+    }
+    // Sessions may have changed while the child was saving.
+    let session_ids = db.lock().await.get_all_session_ids(uid)?;
+    if session_ids.is_empty() {
+        return Ok(true);
     }
 
     tracing::info!("Locking sessions for uid={uid}: {:?}", session_ids);
@@ -389,6 +471,7 @@ pub(crate) fn test_config(uid: u32) -> common::models::UserConfig {
         adjustment_message: None,
         lockout_grace_minutes: 5,
         preserve_tasks_on_lock: false,
+        save_window_seconds: 30,
         warning_thresholds_minutes: vec![15, 5, 1],
         language: "en".to_string(),
         blocked_domains: Vec::new(),
@@ -416,6 +499,7 @@ mod parent_lock_tests {
             adjustment_message: None,
             lockout_grace_minutes: 5,
             preserve_tasks_on_lock: false,
+            save_window_seconds: 30,
             warning_thresholds_minutes: vec![15, 5, 1],
             language: "en".to_string(),
             blocked_domains: Vec::new(),
@@ -493,6 +577,26 @@ mod tests {
     #[test]
     fn zero_grace_skips_the_pre_lock_warning() {
         assert!(!should_warn_before_lock(0));
+    }
+
+    #[test]
+    fn save_window_takes_precedence_and_zero_falls_back() {
+        use super::{pre_lock, PreLock};
+        assert_eq!(pre_lock(30, 1), PreLock::SaveWindow(30));
+        assert_eq!(pre_lock(30, 0), PreLock::SaveWindow(30));
+        assert_eq!(pre_lock(0, 5), PreLock::Notice);
+        assert_eq!(pre_lock(0, 0), PreLock::Immediate);
+    }
+
+    #[test]
+    fn save_window_guard_marks_and_clears_the_uid() {
+        use super::{in_save_window, SaveWindowGuard};
+        assert!(!in_save_window(4242));
+        {
+            let _g = SaveWindowGuard::enter(4242);
+            assert!(in_save_window(4242));
+        }
+        assert!(!in_save_window(4242));
     }
 
     #[test]

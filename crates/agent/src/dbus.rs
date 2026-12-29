@@ -627,41 +627,7 @@ async fn logout_keeping_leader(
 /// This avoids the D-Bus peer-credential rejection that occurs when root connects directly
 /// to a user's session bus socket.
 pub async fn send_desktop_notification(uid: u32, summary: &str, body: &str) -> Result<()> {
-    let socket = format!("/run/user/{uid}/bus");
-    if !std::path::Path::new(&socket).exists() {
-        tracing::debug!("No session bus for uid={uid}, skipping notification");
-        return Ok(());
-    }
-
-    let exe = std::env::current_exe().context("Cannot determine agent executable path")?;
-    let gid = lookup_gid_for_uid(uid).unwrap_or(uid);
-
-    let child = tokio::process::Command::new(&exe)
-        .arg("--notify")
-        .arg(summary)
-        .arg(body)
-        .env_clear()
-        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path=/run/user/{uid}/bus"))
-        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
-        .uid(uid)
-        .gid(gid)
-        .kill_on_drop(true)
-        .spawn();
-    match child {
-        // Reap it in the background: an un-waited child stays a <defunct> zombie under
-        // the agent for as long as the agent runs. Bounded so a hung session bus can't
-        // pile up helpers.
-        Ok(mut child) => {
-            tokio::spawn(async move {
-                if tokio::time::timeout(std::time::Duration::from_secs(30), child.wait()).await.is_err() {
-                    let _ = child.kill().await;
-                }
-            });
-        }
-        Err(e) => tracing::warn!("Failed to spawn notification subprocess for uid={uid}: {e}"),
-    }
-
-    Ok(())
+    send_notification(uid, summary, body, 0, NoticeStyle { critical: false, sound: None }).await.map(|_| ())
 }
 
 /// How a notification asks for attention.
