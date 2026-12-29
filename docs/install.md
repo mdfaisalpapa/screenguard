@@ -30,7 +30,7 @@ The package is only a wrapper; installing it does not install or update
 ScreenGuard itself.
 
 ```bash
-curl -fsSL https://github.com/adambie/screenguard/releases/latest/download/install.sh | sudo bash
+curl -fsSL https://github.com/mdfaisalpapa/screenguard/releases/latest/download/install.sh | sudo SCREENGUARD_REPO=mdfaisalpapa/screenguard bash
 ```
 
 The installer asks whether to install the **agent**, the **server** (optionally with the **web UI**, port 5000), or **both**, then configures and starts the systemd services. For an agent it asks how to reach the server: mDNS auto-discovery, a fixed URL, or a cloud account. A fixed URL is stored with the agent's pairing, not in `agent.toml`.
@@ -40,7 +40,7 @@ Running the installer again on a machine that already has ScreenGuard changes no
 **Update** — downloads the latest binaries, replaces them and restarts the services; configs are not touched:
 
 ```bash
-curl -fsSL https://github.com/adambie/screenguard/releases/latest/download/install.sh | sudo bash -s -- --update
+curl -fsSL https://github.com/mdfaisalpapa/screenguard/releases/latest/download/install.sh | sudo SCREENGUARD_REPO=mdfaisalpapa/screenguard bash -s -- --update
 ```
 
 If the updated agent doesn't stay up after the restart (it crashes on start), the update puts the previous agent back and says so; the previous binary is kept as `/usr/local/bin/screenguard-agent.prev`. The server is not rolled back: its database may already be upgraded. Before upgrading its database, the server copies an SQLite database to `server.db.before-v<version>-<time>` next to it; back up a Postgres database yourself (`pg_dump`). To go back to an older server, stop it, put that copy back as `server.db` and install the older binary.
@@ -50,13 +50,13 @@ Agents can also be updated from the web UI (Agents → Update); see [what the ag
 **Reset** — the agent forgets its pairing and pairs again, for example with a server that got a new address. It asks for the server (showing the current address), and the server has to accept the machine again with a new pairing code. Rules and usage the agent already has stay:
 
 ```bash
-curl -fsSL https://github.com/adambie/screenguard/releases/latest/download/install.sh | sudo bash -s -- --reset
+curl -fsSL https://github.com/mdfaisalpapa/screenguard/releases/latest/download/install.sh | sudo SCREENGUARD_REPO=mdfaisalpapa/screenguard bash -s -- --reset
 ```
 
 **Uninstall** — on an agent-only machine everything goes, including `/etc/screenguard` and `/var/lib/screenguard`. Where the server or web UI is installed, you are asked separately whether to remove the config directory and the database:
 
 ```bash
-curl -fsSL https://github.com/adambie/screenguard/releases/latest/download/install.sh | sudo bash -s -- --uninstall
+curl -fsSL https://github.com/mdfaisalpapa/screenguard/releases/latest/download/install.sh | sudo SCREENGUARD_REPO=mdfaisalpapa/screenguard bash -s -- --uninstall
 ```
 
 ## SteamOS (Steam Deck)
@@ -99,7 +99,7 @@ Uses host networking so mDNS auto-discovery works — agents on the LAN find the
 
 ```bash
 # 1. Get the compose file (images are pulled from ghcr.io — no clone or local build needed)
-curl -fsSLO https://raw.githubusercontent.com/adambie/screenguard/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/mdfaisalpapa/screenguard/custom-features/docker-compose.yml
 
 # 2. Edit docker-compose.yml and replace "change-me-in-production" with strong secrets
 
@@ -164,7 +164,7 @@ db_path          = "/var/lib/screenguard/server.db"  # SQLite path (ignored when
 # database_url   = "postgres://user:pass@host:5432/screenguard"  # use Postgres instead of SQLite
 enable_mdns      = true
 jwt_expiry_hours = 24
-# github_repo    = "adambie/screenguard"  # releases checked for new agent versions
+# github_repo    = "mdfaisalpapa/screenguard"  # releases checked for new agent versions
 ```
 
 ### Agent — `/etc/screenguard/agent.toml`
@@ -177,7 +177,7 @@ user_scan_interval  = 300   # seconds
 cache_ttl_hours     = 48
 min_uid             = 1000  # ignore system accounts below this UID
 app_tracking        = true  # per-app usage reports; false = don't scan, store or send them
-# update_repo       = "adambie/screenguard"  # releases installed by Agents → Update
+# update_repo       = "mdfaisalpapa/screenguard"  # releases installed by Agents → Update
 ```
 
 `update_repo` is read only from this file: the server can ask the agent to update, but not choose where the update comes from.
@@ -217,7 +217,7 @@ journalctl -u screenguard-agent -f
 To pair an agent again, for example after moving to a different server or when the server got a new address, run the installer with `--reset`:
 
 ```bash
-curl -fsSL https://github.com/adambie/screenguard/releases/latest/download/install.sh | sudo bash -s -- --reset
+curl -fsSL https://github.com/mdfaisalpapa/screenguard/releases/latest/download/install.sh | sudo SCREENGUARD_REPO=mdfaisalpapa/screenguard bash -s -- --reset
 ```
 
 It shows the server the agent is paired with, asks for the new one (mDNS or a fixed URL), and prints the pairing code to accept in the web UI. Editing `agent.toml` does not move a paired agent: for safety it only talks to the server it was accepted by. The installer's `--reset` runs `screenguard-agent --reset --server-url=<url>` underneath; `sudo screenguard-agent --show-server` shows the current address.

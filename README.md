@@ -202,9 +202,13 @@ A basic home setup: the server and web UI on one always-on Linux machine (or one
 
 ### 1. Install the server
 
+From this fork (once a release is published on GitHub):
+
 ```bash
-curl -fsSL https://github.com/adambie/screenguard/releases/latest/download/install.sh | sudo bash
+SCREENGUARD_REPO=mdfaisalpapa/screenguard curl -fsSL https://github.com/mdfaisalpapa/screenguard/releases/latest/download/install.sh | sudo SCREENGUARD_REPO=mdfaisalpapa/screenguard bash
 ```
+
+*(If you haven't published a GitHub Release on your fork yet, use the **Build & test locally** steps above to compile `server`/`agent` and run `webui/app.py` from `custom-features`.)*
 
 Choose **Server**, and answer **yes** to *Install web UI*. When it finishes it prints the web UI address — `http://<server-ip>:5000`. Open it and create the administrator account.
 
