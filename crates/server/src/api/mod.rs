@@ -18,6 +18,7 @@ pub mod extra;
 pub mod profiles;
 pub mod settings;
 pub mod usage;
+pub mod unifi;
 pub mod users;
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -28,6 +29,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/auth/login", post(auth::login));
 
     let protected = Router::new()
+        .route("/unifi", get(unifi::status))
+        .route("/unifi/sync", post(unifi::sync))
+        .route("/unifi/clients/{mac}", axum::routing::put(unifi::binding))
         // Auth (me)
         .route("/auth/me", get(auth::get_me).patch(auth::patch_me))
         .route("/auth/password", post(auth::change_password))

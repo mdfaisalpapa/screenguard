@@ -255,6 +255,16 @@ async fn handle_query(
             tracing::info!("DNS: blocked {qname}");
             Some(make_nxdomain(query))
         }
+        Some(ref qname) if has_sentinel(blocked, SAFESEARCH_SENTINEL) => {
+            let strict_yt = has_sentinel(blocked, YOUTUBE_STRICT_SENTINEL);
+            if let Some(target) = safesearch_target(qname, strict_yt) {
+                tracing::debug!("DNS: SafeSearch redirect {qname} -> {target}");
+                if let Some(resp) = make_cname_redirect(query, target) {
+                    return Some(resp);
+                }
+            }
+            forward_udp(query, upstream.get()).await
+        }
         _ => forward_udp(query, upstream.get()).await,
     }
 }
@@ -400,8 +410,74 @@ pub fn is_blocked(qname: &str, blocked: &[String]) -> bool {
     let name = qname.trim_end_matches('.');
     blocked.iter().any(|b| {
         let b = b.trim_end_matches('.');
+        if b == SAFESEARCH_SENTINEL || b == YOUTUBE_STRICT_SENTINEL {
+            return false;
+        }
         name == b || name.ends_with(&format!(".{b}"))
     })
+}
+
+/// Sentinel entries in a profile's blocked-domain list that enable SafeSearch /
+/// YouTube Restricted Mode without requiring a separate schema migration.
+pub const SAFESEARCH_SENTINEL: &str = "safesearch.screenguard.local";
+pub const YOUTUBE_STRICT_SENTINEL: &str = "youtube-strict.screenguard.local";
+
+pub fn has_sentinel(blocked: &[String], sentinel: &str) -> bool {
+    blocked.iter().any(|b| b.trim_end_matches('.').eq_ignore_ascii_case(sentinel))
+}
+
+/// Return the SafeSearch / Restricted Mode CNAME target for known search & video domains.
+pub fn safesearch_target(qname: &str, strict_youtube: bool) -> Option<&'static str> {
+    let name = qname.trim_end_matches('.').to_ascii_lowercase();
+    match name.as_str() {
+        "google.com" | "www.google.com" | "google.co.in" | "www.google.co.in"
+        | "google.co.uk" | "www.google.co.uk" | "google.ca" | "www.google.ca"
+        | "google.de" | "www.google.de" | "google.fr" | "www.google.fr" => {
+            Some("forcesafesearch.google.com")
+        }
+        "youtube.com" | "www.youtube.com" | "m.youtube.com"
+        | "youtubei.googleapis.com" | "youtube.googleapis.com"
+        | "www.youtube-nocookie.com" => Some(if strict_youtube {
+            "restrict.youtube.com"
+        } else {
+            "restrictmoderate.youtube.com"
+        }),
+        "bing.com" | "www.bing.com" => Some("strict.bing.com"),
+        "duckduckgo.com" | "www.duckduckgo.com" => Some("safe.duckduckgo.com"),
+        _ => None,
+    }
+}
+
+/// Build a DNS CNAME response redirecting the queried name to `target` (TTL 300s).
+pub fn make_cname_redirect(query: &[u8], target: &str) -> Option<Vec<u8>> {
+    let qend = question_end(query)?;
+    let mut rdata = Vec::with_capacity(target.len() + 2);
+    for label in target.trim_end_matches('.').split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        rdata.push(label.len() as u8);
+        rdata.extend_from_slice(label.as_bytes());
+    }
+    rdata.push(0);
+
+    let mut resp = query[..qend].to_vec();
+    let flags = query.get(2).copied().unwrap_or(0);
+    resp[2] = 0x80 | (flags & 0x79); // QR = 1, preserve OPCODE + RD
+    resp[3] = 0x80;                  // RA = 1, RCODE = 0 (NOERROR)
+    resp[4..6].copy_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
+    resp[6..8].copy_from_slice(&1u16.to_be_bytes()); // ANCOUNT = 1
+    resp[8..10].copy_from_slice(&[0, 0]);            // NSCOUNT = 0
+    resp[10..12].copy_from_slice(&[0, 0]);           // ARCOUNT = 0
+
+    // Answer owner name: compression pointer to QNAME at offset 12.
+    resp.extend_from_slice(&0xC00Cu16.to_be_bytes());
+    resp.extend_from_slice(&5u16.to_be_bytes());     // TYPE = CNAME
+    resp.extend_from_slice(&1u16.to_be_bytes());     // CLASS = IN
+    resp.extend_from_slice(&300u32.to_be_bytes());   // TTL = 300s
+    resp.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    resp.extend_from_slice(&rdata);
+    Some(resp)
 }
 
 /// Where to look for the network's real nameservers, in order. With systemd-resolved
@@ -866,5 +942,35 @@ mod tests {
         tcp.read_exact(&mut resp).await.unwrap();
         assert_eq!(declared_len(&resp), resp.len(), "TCP reply well formed");
         assert_eq!(resp[3] & 0x0F, 3);
+    }
+
+    #[test]
+    fn safesearch_sentinels_never_nxdomain() {
+        let list = vec![
+            super::SAFESEARCH_SENTINEL.to_string(),
+            super::YOUTUBE_STRICT_SENTINEL.to_string(),
+            "tiktok.com".to_string(),
+        ];
+        assert!(super::has_sentinel(&list, super::SAFESEARCH_SENTINEL));
+        assert!(!super::is_blocked(super::SAFESEARCH_SENTINEL, &list));
+        assert!(!super::is_blocked(super::YOUTUBE_STRICT_SENTINEL, &list));
+        assert!(super::is_blocked("www.tiktok.com", &list));
+    }
+
+    #[test]
+    fn safesearch_cname_targets_and_packet() {
+        assert_eq!(super::safesearch_target("www.google.com", false), Some("forcesafesearch.google.com"));
+        assert_eq!(super::safesearch_target("www.youtube.com", false), Some("restrictmoderate.youtube.com"));
+        assert_eq!(super::safesearch_target("www.youtube.com", true), Some("restrict.youtube.com"));
+        assert_eq!(super::safesearch_target("www.bing.com", false), Some("strict.bing.com"));
+        assert_eq!(super::safesearch_target("duckduckgo.com", false), Some("safe.duckduckgo.com"));
+        assert_eq!(super::safesearch_target("example.org", false), None);
+
+        let q = make_query("www.google.com");
+        let resp = super::make_cname_redirect(&q, "forcesafesearch.google.com").unwrap();
+        assert_eq!(resp[2] & 0x80, 0x80, "QR bit set");
+        assert_eq!(resp[3] & 0x0F, 0, "NOERROR");
+        assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1, "ANCOUNT = 1");
+        assert!(resp.windows(b"forcesafesearch".len()).any(|w| w == b"forcesafesearch"));
     }
 }

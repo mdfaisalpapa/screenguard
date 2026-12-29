@@ -179,3 +179,6 @@ The agent and the protocol are both in this repository: [what the agent sends an
 ## License
 
 GPL-3.0 — see [LICENSE](LICENSE).
+
+For UniFi discovery, profile-linked internet rules, setup and required API permissions,
+see [UniFi integration](docs/unifi-integratie.md). Enforcement defaults to preview mode.
