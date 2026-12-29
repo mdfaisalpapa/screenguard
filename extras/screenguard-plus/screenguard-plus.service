@@ -1,0 +1,16 @@
+[Unit]
+Description=ScreenGuard Plus (Tier 1 Companion)
+After=network-online.target screenguard-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mdfaisal
+WorkingDirectory=/home/mdfaisal/screenguard-plus
+EnvironmentFile=-/home/mdfaisal/screenguard-plus/.env
+ExecStart=/home/mdfaisal/screenguard-plus/venv/bin/python /home/mdfaisal/screenguard-plus/app.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

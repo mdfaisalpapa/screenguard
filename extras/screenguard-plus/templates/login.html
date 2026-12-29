@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card" style="max-width:400px; margin:60px auto;">
+  <h2>{% if setup_needed %}Set Admin Password{% else %}Sign In{% endif %}</h2>
+  <form method="post">
+    <label class="muted">{% if setup_needed %}Choose a password for ScreenGuard Plus (min 6 chars){% else %}Admin Password{% endif %}</label>
+    <input type="password" name="password" required autofocus>
+    <button type="submit">{% if setup_needed %}Save & Continue{% else %}Sign In{% endif %}</button>
+  </form>
+</div>
+{% endblock %}
