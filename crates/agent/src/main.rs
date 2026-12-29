@@ -240,6 +240,7 @@ async fn main() -> Result<()> {
     }
 
     let cfg = config::load(None)?;
+    dns_proxy::set_query_log_enabled(cfg.dns_query_log);
     tracing::info!("Agent starting, config loaded");
 
     // ── experimental cloud mode ───────────────────────────────────────────────

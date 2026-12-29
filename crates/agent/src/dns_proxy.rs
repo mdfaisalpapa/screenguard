@@ -147,15 +147,16 @@ pub fn spawn(uid: u32, blocked_domains: Vec<String>) -> Result<ProxyHandle> {
 
     let bl = blocklist.clone();
     let up = upstream.clone();
-    tasks.push(tokio::spawn(run_udp(udp, bl, up)));
+    tasks.push(tokio::spawn(run_udp(uid, udp, bl, up)));
 
     let bl = blocklist.clone();
-    tasks.push(tokio::spawn(run_tcp(tcp, bl, upstream)));
+    tasks.push(tokio::spawn(run_tcp(uid, tcp, bl, upstream)));
 
     Ok(ProxyHandle { port, blocklist, tasks })
 }
 
 async fn run_udp(
+    uid: u32,
     socket: Arc<UdpSocket>,
     blocklist: Arc<RwLock<Vec<String>>>,
     upstream: Arc<Upstream>,
@@ -175,7 +176,7 @@ async fn run_udp(
         let sock = socket.clone();
         let upstream = upstream.clone();
         tokio::spawn(async move {
-            if let Some(resp) = handle_query(&query, &blocked_snapshot, &upstream).await {
+            if let Some(resp) = handle_query(uid, &query, &blocked_snapshot, &upstream).await {
                 let _ = sock.send_to(&resp, peer).await;
             }
         });
@@ -183,6 +184,7 @@ async fn run_udp(
 }
 
 async fn run_tcp(
+    uid: u32,
     listener: TcpListener,
     blocklist: Arc<RwLock<Vec<String>>>,
     upstream: Arc<Upstream>,
@@ -199,11 +201,12 @@ async fn run_tcp(
             }
         };
         let bl = blocklist.clone();
-        tokio::spawn(handle_tcp_connection(stream, bl, upstream.clone()));
+        tokio::spawn(handle_tcp_connection(uid, stream, bl, upstream.clone()));
     }
 }
 
 async fn handle_tcp_connection(
+    uid: u32,
     mut stream: tokio::net::TcpStream,
     blocklist: Arc<RwLock<Vec<String>>>,
     upstream: Arc<Upstream>,
@@ -225,7 +228,7 @@ async fn handle_tcp_connection(
         }
 
         let blocked_snapshot = blocklist.read().await.clone();
-        let resp = handle_query(&query, &blocked_snapshot, &upstream).await;
+        let resp = handle_query(uid, &query, &blocked_snapshot, &upstream).await;
 
         match resp {
             Some(resp) => {
@@ -242,7 +245,51 @@ async fn handle_tcp_connection(
     }
 }
 
+pub const DNS_QUERY_LOG_PATH: &str = "/var/lib/screenguard/dns-queries.jsonl";
+const DNS_QUERY_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+static DNS_QUERY_LOG_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DNS_QUERY_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn set_query_log_enabled(enabled: bool) {
+    DNS_QUERY_LOG_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    if enabled {
+        tracing::info!("DNS query logging enabled -> {DNS_QUERY_LOG_PATH}");
+    }
+}
+
+pub fn format_query_log_line(ts: i64, uid: u32, domain: &str, blocked: bool) -> String {
+    let clean = domain.replace('"', "").replace('\\', "");
+    format!("{{\"ts\":{ts},\"uid\":{uid},\"domain\":\"{clean}\",\"blocked\":{blocked}}}\n")
+}
+
+fn record_query(uid: u32, domain: &str, blocked: bool) {
+    if !DNS_QUERY_LOG_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let _guard = match DNS_QUERY_LOG_LOCK.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if let Ok(meta) = std::fs::metadata(DNS_QUERY_LOG_PATH) {
+        if meta.len() > DNS_QUERY_LOG_MAX_BYTES {
+            let backup = format!("{DNS_QUERY_LOG_PATH}.1");
+            let _ = std::fs::rename(DNS_QUERY_LOG_PATH, backup);
+        }
+    }
+    let ts = chrono::Utc::now().timestamp();
+    let line = format_query_log_line(ts, uid, domain, blocked);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(DNS_QUERY_LOG_PATH)
+    {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 async fn handle_query(
+    uid: u32,
     query: &[u8],
     blocked: &[String],
     upstream: &Upstream,
@@ -253,16 +300,22 @@ async fn handle_query(
     match parse_qname(query) {
         Some(ref qname) if is_blocked(qname, blocked) => {
             tracing::info!("DNS: blocked {qname}");
+            record_query(uid, qname, true);
             Some(make_nxdomain(query))
         }
         Some(ref qname) if has_sentinel(blocked, SAFESEARCH_SENTINEL) => {
             let strict_yt = has_sentinel(blocked, YOUTUBE_STRICT_SENTINEL);
+            record_query(uid, qname, false);
             if let Some(target) = safesearch_target(qname, strict_yt) {
                 tracing::debug!("DNS: SafeSearch redirect {qname} -> {target}");
                 if let Some(resp) = make_cname_redirect(query, target) {
                     return Some(resp);
                 }
             }
+            forward_udp(query, upstream.get()).await
+        }
+        Some(ref qname) => {
+            record_query(uid, qname, false);
             forward_udp(query, upstream.get()).await
         }
         _ => forward_udp(query, upstream.get()).await,
@@ -972,5 +1025,15 @@ mod tests {
         assert_eq!(resp[3] & 0x0F, 0, "NOERROR");
         assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1, "ANCOUNT = 1");
         assert!(resp.windows(b"forcesafesearch".len()).any(|w| w == b"forcesafesearch"));
+    }
+
+    #[test]
+    fn query_log_line_is_valid_json() {
+        let line = super::format_query_log_line(1700000000, 1001, "www.youtube.com", true);
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["ts"], 1700000000);
+        assert_eq!(v["uid"], 1001);
+        assert_eq!(v["domain"], "www.youtube.com");
+        assert_eq!(v["blocked"], true);
     }
 }

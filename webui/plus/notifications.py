@@ -263,6 +263,9 @@ class TelegramBotPoller:
         ])
         rows.append([
             {"text": "🧾 Audit Log", "callback_data": "m:audit"},
+            {"text": "🌐 Web Log", "callback_data": "m:weblog"},
+        ])
+        rows.append([
             {"text": "📥 Export CSV", "callback_data": "m:csv"},
         ])
         return "*ScreenGuard Admin Panel*\nSelect a child or action:", {"inline_keyboard": rows}
@@ -446,6 +449,43 @@ class TelegramBotPoller:
             lines.append("No usage snapshots recorded yet.")
         return "\n".join(lines), {"inline_keyboard": [[{"text": "⬅️ Back", "callback_data": "m:home"}]]}
 
+    def _web_log_menu(self) -> tuple[str, dict]:
+        log_path = os.environ.get("SG_DNS_LOG_PATH", "/var/lib/screenguard/dns-queries.jsonl")
+        kb = {"inline_keyboard": [[{"text": "🔄 Refresh", "callback_data": "m:weblog"}, {"text": "⬅️ Back", "callback_data": "m:home"}]]}
+        if not os.path.exists(log_path):
+            return (
+                "*Recent Websites (DNS Log)*\n"
+                "No log file yet. Enable `dns_query_log = true` in `/etc/screenguard/agent.toml` "
+                "and restart `screenguard-agent` (with fork binary deployed).",
+                kb,
+            )
+        seen: list[str] = []
+        seen_set: set[str] = set()
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
+                lines = f.readlines()[-400:]
+            for line in reversed(lines):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                dom = str(entry.get("domain", "")).strip()
+                blk = bool(entry.get("blocked"))
+                uid = entry.get("uid", "")
+                key = f"{uid}:{dom}:{blk}"
+                if not dom or key in seen_set:
+                    continue
+                seen_set.add(key)
+                icon = "⛔" if blk else "🟢"
+                seen.append(f"{icon} `{dom}` (uid {uid})")
+                if len(seen) >= 25:
+                    break
+        except OSError as e:
+            return f"*Recent Websites (DNS Log)*\nRead error: {e}", kb
+        if not seen:
+            return "*Recent Websites (DNS Log)*\nNo DNS queries recorded yet.", kb
+        return "*Recent Websites (DNS Log)*\n" + "\n".join(seen), kb
+
     def _app_approvals_menu(self) -> tuple[str, dict]:
         reqs = self.sg.app_requests()
         if not reqs:
@@ -549,6 +589,8 @@ class TelegramBotPoller:
             edit_pair = self._settings_menu()
         elif data == "m:appsreq":
             edit_pair = self._app_approvals_menu()
+        elif data == "m:weblog":
+            edit_pair = self._web_log_menu()
         elif data == "m:csv":
             ok = self._tg_send_document(token, chat_id, "screenguard-usage.csv", self._build_csv_bytes(), "ScreenGuard usage export")
             toast = "CSV sent!" if ok else "Failed to send CSV"

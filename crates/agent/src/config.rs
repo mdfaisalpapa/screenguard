@@ -59,6 +59,11 @@ pub struct AgentConfig {
     /// Suggested break duration (minutes) shown in the break reminder notification.
     #[serde(default = "default_break_duration_minutes")]
     pub break_duration_minutes: u32,
+
+    /// Opt-in local DNS query log (/var/lib/screenguard/dns-queries.jsonl).
+    /// Off by default to preserve privacy.
+    #[serde(default)]
+    pub dns_query_log: bool,
 }
 
 fn default_heartbeat_interval() -> u64 { 10 }
@@ -101,6 +106,7 @@ impl Default for AgentConfig {
             update_repo: default_update_repo(),
             break_interval_minutes: 0,
             break_duration_minutes: default_break_duration_minutes(),
+            dns_query_log: false,
         }
     }
 }
