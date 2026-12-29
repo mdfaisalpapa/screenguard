@@ -217,6 +217,26 @@ class TelegramBotPoller:
                 {"chat_id": chat_id, "message_id": msg_id, "text": f"{old_text}\n\n✅ {reply}"},
             )
 
+    def _resolve_profile(self, query: str) -> tuple[str | None, str]:
+        """Resolve a profile UUID or display name (case-insensitive) to (id, name)."""
+        q = query.strip().lower()
+        profiles = self.sg.profiles()
+        # 1. Exact ID or exact name match
+        for p in profiles:
+            pid = str(p.get("id", ""))
+            name = p.get("display_name") or p.get("name") or pid
+            if pid.lower() == q or name.lower() == q:
+                return pid, name
+        # 2. Prefix / substring match on name
+        matches = [
+            (str(p.get("id", "")), p.get("display_name") or p.get("name") or str(p.get("id", "")))
+            for p in profiles
+            if q in (p.get("display_name") or p.get("name") or "").lower()
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        return None, ""
+
     def _handle_message(self, token: str, allowed_chat: str, msg: dict):
         chat_id = str(msg.get("chat", {}).get("id", ""))
         if chat_id != str(allowed_chat):
@@ -231,10 +251,10 @@ class TelegramBotPoller:
             send_telegram(
                 "ScreenGuard Plus Bot",
                 "/status — Show profile time remaining\n"
-                "/add <profile_id> <minutes> — Add/remove time\n"
-                "/lock <profile_id> — Lock session now\n"
-                "/unlock <profile_id> — Unlock session\n"
-                "/pass <profile_id> <minutes> — Grant temporary pass",
+                "/add <name|id> <minutes> — Add/remove time\n"
+                "/lock <name|id> — Lock session now\n"
+                "/unlock <name|id> — Unlock session\n"
+                "/pass <name|id> <minutes> — Grant temporary pass",
             )
         elif cmd == "/status":
             profiles = self.sg.profiles()
@@ -249,27 +269,41 @@ class TelegramBotPoller:
                 rem = int(st.get("remaining_seconds", 0) or 0) // 60
                 used = int(st.get("used_seconds", 0) or 0) // 60
                 locked = "🔒" if st.get("locked") or st.get("is_locked") else "🟢"
-                lines.append(f"{locked} *{name}* (`{pid}`): {rem}m left ({used}m used)")
+                lines.append(f"{locked} *{name}*: {rem}m left ({used}m used)")
             send_telegram("ScreenGuard Status", "\n".join(lines))
         elif cmd == "/add" and len(parts) >= 3:
-            pid, mins = parts[1], int(parts[2])
+            pid, pname = self._resolve_profile(parts[1])
+            if not pid:
+                send_telegram("Adjust Time", f"❌ Profile not found: `{parts[1]}`")
+                return
+            mins = int(parts[2])
             ok, info = self.sg.adjust_time(pid, mins, reason="Telegram /add")
-            db.log_audit("telegram", "adjust_time", pid, f"{mins:+d}m -> {info}")
-            send_telegram("Adjust Time", f"{'✅' if ok else '❌'} {info}")
+            db.log_audit("telegram", "adjust_time", pname, f"{mins:+d}m -> {info}")
+            send_telegram("Adjust Time", f"{'✅' if ok else '❌'} {pname}: {info}")
         elif cmd == "/lock" and len(parts) >= 2:
-            pid = parts[1]
+            pid, pname = self._resolve_profile(parts[1])
+            if not pid:
+                send_telegram("Lock", f"❌ Profile not found: `{parts[1]}`")
+                return
             ok, info = self.sg.lock_now(pid)
-            db.log_audit("telegram", "lock_now", pid, info)
-            send_telegram("Lock", f"{'✅' if ok else '❌'} {info}")
+            db.log_audit("telegram", "lock_now", pname, info)
+            send_telegram("Lock", f"{'✅' if ok else '❌'} {pname}: {info}")
         elif cmd == "/unlock" and len(parts) >= 2:
-            pid = parts[1]
+            pid, pname = self._resolve_profile(parts[1])
+            if not pid:
+                send_telegram("Unlock", f"❌ Profile not found: `{parts[1]}`")
+                return
             ok, info = self.sg.unlock(pid)
-            db.log_audit("telegram", "unlock", pid, info)
-            send_telegram("Unlock", f"{'✅' if ok else '❌'} {info}")
+            db.log_audit("telegram", "unlock", pname, info)
+            send_telegram("Unlock", f"{'✅' if ok else '❌'} {pname}: {info}")
         elif cmd == "/pass" and len(parts) >= 3:
-            pid, mins = parts[1], int(parts[2])
+            pid, pname = self._resolve_profile(parts[1])
+            if not pid:
+                send_telegram("Temporary Pass", f"❌ Profile not found: `{parts[1]}`")
+                return
+            mins = int(parts[2])
             ok, info = self.sg.give_pass(pid, mins)
-            db.log_audit("telegram", "give_pass", pid, f"{mins}m -> {info}")
-            send_telegram("Temporary Pass", f"{'✅' if ok else '❌'} {info}")
+            db.log_audit("telegram", "give_pass", pname, f"{mins}m -> {info}")
+            send_telegram("Temporary Pass", f"{'✅' if ok else '❌'} {pname}: {info}")
         else:
             send_telegram("Usage", "Send /help for available commands.")
