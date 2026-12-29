@@ -187,6 +187,9 @@ pub struct HeartbeatLoop {
     pending_logins: HashMap<u32, Vec<tokio::sync::oneshot::Sender<EnforceAction>>>,
     /// `owner/repo` that remote updates install from (agent.toml `update_repo`).
     update_repo: String,
+    /// Opt-in break reminder policy & tracker (20-20-20 / Pomodoro).
+    break_policy: crate::breaks::BreakPolicy,
+    break_tracker: tokio::sync::Mutex<crate::breaks::BreakTracker>,
 }
 
 /// `systemd-run` arguments for a remote update from `repo`'s latest release.
@@ -221,6 +224,7 @@ impl HeartbeatLoop {
         cloud_account: Option<String>,
         app_tracking: bool,
         update_repo: String,
+        break_policy: crate::breaks::BreakPolicy,
     ) -> Self {
         let (app_notice_tx, app_notice_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
@@ -255,6 +259,8 @@ impl HeartbeatLoop {
             app_notice_rx: Some(app_notice_rx),
             pending_logins: HashMap::new(),
             update_repo,
+            break_policy,
+            break_tracker: tokio::sync::Mutex::new(crate::breaks::BreakTracker::new()),
         }
     }
 
@@ -1301,6 +1307,22 @@ impl HeartbeatLoop {
                 db.use_pass(uid, today, active_secs as u64)?;
             }
 
+            if self.break_policy.interval_minutes > 0 {
+                let due = self.break_tracker.lock().await.tick(
+                    uid,
+                    !idle && active_secs > 0,
+                    interval_secs,
+                    self.break_policy,
+                );
+                if let Some(break_mins) = due {
+                    let body = format!(
+                        "You have been active for {} minutes. Take a {}-minute eye/stretch break!",
+                        self.break_policy.interval_minutes, break_mins
+                    );
+                    let _ = crate::dbus::send_desktop_notification(uid, "Time for a break", &body).await;
+                }
+            }
+
             if let Some(Some(since)) = active_since.get_mut(&uid) {
                 // while locked, keep the timer at "now" so the locked minutes are never
                 // counted later, once more time is granted and the lock lifts
@@ -1696,6 +1718,7 @@ mod tests {
             None,
             true,
             "adambie/screenguard".to_string(),
+            crate::breaks::BreakPolicy::default(),
         );
         (hb, outbound_rx)
     }

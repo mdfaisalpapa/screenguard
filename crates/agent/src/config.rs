@@ -51,6 +51,14 @@ pub struct AgentConfig {
     /// server can only ask for an update, not choose what code runs as root.
     #[serde(default = "default_update_repo")]
     pub update_repo: String,
+
+    /// Opt-in continuous usage interval (minutes) before a break reminder fires (0 = disabled).
+    #[serde(default)]
+    pub break_interval_minutes: u32,
+
+    /// Suggested break duration (minutes) shown in the break reminder notification.
+    #[serde(default = "default_break_duration_minutes")]
+    pub break_duration_minutes: u32,
 }
 
 fn default_heartbeat_interval() -> u64 { 10 }
@@ -59,6 +67,7 @@ fn default_cache_ttl_hours() -> u64 { 48 }
 fn default_min_uid() -> u32 { 1000 }
 fn default_app_tracking() -> bool { true }
 fn default_update_repo() -> String { DEFAULT_UPDATE_REPO.to_string() }
+fn default_break_duration_minutes() -> u32 { 5 }
 
 pub const DEFAULT_UPDATE_REPO: &str = "adambie/screenguard";
 
@@ -90,6 +99,8 @@ impl Default for AgentConfig {
             min_uid: default_min_uid(),
             app_tracking: default_app_tracking(),
             update_repo: default_update_repo(),
+            break_interval_minutes: 0,
+            break_duration_minutes: default_break_duration_minutes(),
         }
     }
 }

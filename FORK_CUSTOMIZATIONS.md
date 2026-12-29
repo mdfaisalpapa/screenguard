@@ -29,12 +29,12 @@ Integrated directly into `webui/app.py` as a Flask Blueprint sharing ScreenGuard
 - **UniFi network insight & profile-based internet policy** (`MrLuto` `adb9065`): `crates/server/src/unifi.rs`, `api/unifi.rs`, `webui/templates/unifi.html`
 - **Account access/exemption policy & PAM docs** (`davidbrisebois` `230d3c7`): `crates/common/src/access.rs`, `docs/pam.md`
 
-### 3. Tier 2 core modules (unit-tested)
-- **SafeSearch / YouTube Restricted Mode DNS rewriting** (`crates/agent/src/dns_proxy.rs`): CNAME redirects for Google, YouTube (moderate/strict), Bing, and DuckDuckGo via sentinel domains — **2/2 tests passed**
-- **Break reminder / Pomodoro tracker** (`crates/agent/src/breaks.rs`): Continuous-usage state machine with idle reset — **3/3 tests passed**
-- **Offline-safe time-windowed site schedules** (`crates/agent/src/site_schedules.rs`): Overnight-safe domain schedule evaluator — **3/3 tests passed**
-- **Server-side audit log & RBAC helper** (`crates/server/src/audit.rs`): `audit_events` SQL table + `ParentRole` enum — **unit-tested**
-- **Cross-device Linux combined quota ledger** (`crates/server/src/shared_quota.rs`): Aggregates daily usage across multiple agents for the same profile — **unit-tested**
+### 3. Tier 2 features (compiled & unit-tested)
+- **SafeSearch / YouTube Restricted Mode DNS rewriting** (`crates/agent/src/dns_proxy.rs`): **Live** — CNAME redirects for Google, YouTube (moderate/strict), Bing, and DuckDuckGo via sentinel domains (`safesearch.screenguard.local`, `youtube-strict.screenguard.local`) — **2/2 tests passed**
+- **Break reminder / Pomodoro tracker** (`crates/agent/src/breaks.rs`, wired into `heartbeat.rs` + `config.rs`): **Live (opt-in)** via `break_interval_minutes` (default `0` = off) & `break_duration_minutes` (default `5`) in `agent.toml` — **3/3 tests passed**
+- **Server-side audit log & RBAC helper** (`crates/server/src/audit.rs`, `crates/server/src/api/audit.rs`): **Live** — initializes `audit_events` on startup and exposes `GET /api/v1/audit` (plus `ParentRole` enum) — **1/1 test passed**
+- **Offline-safe time-windowed site schedules** (`crates/agent/src/site_schedules.rs`): Standalone module, overnight-safe domain schedule evaluator — **3/3 tests passed** (held back while `/plus` Focus Mode handles LAN schedules)
+- **Cross-device Linux combined quota ledger** (`crates/server/src/shared_quota.rs`): Standalone module aggregating daily usage across multiple agents — **1/1 test passed** (held back until needed for multi-PC children)
 
 ## Fork features already present in upstream `main` (`v0.10.38`)
 - `ptrsmk` `76f77e1` — reap desktop-notification helper processes
@@ -42,6 +42,6 @@ Integrated directly into `webui/app.py` as a Flask Blueprint sharing ScreenGuard
 - `ptrsmk` `19eb2d7` / `d0324ff` / `b51fec5` — forced logout reliability fixes (`session_kill.rs`)
 - `edpsun` `94c7b5c` — resolve "today" in the agent's timezone
 
-## Notes / deferred wiring
-- The Tier 2 modules (`breaks`, `site_schedules`, `audit`, `shared_quota`, `common::access`) are **implemented, compiled, and unit-tested** as standalone modules ready to be wired into live `heartbeat.rs` / HTTP route handlers without risking regressions to existing `v0.10.38` flows.
+## Notes
+- `site_schedules`, `shared_quota`, and `common::access` are intentionally kept as standalone, unit-tested modules until needed for offline-only PCs, multi-PC shared quotas, or custom PAM exemptions (upstream already runs `/usr/local/bin/screenguard-may-login` over D-Bus).
 - `MrLuto` `5b91b02` (Windows agent + `agent-core` refactor) is intentionally skipped — it is 169 commits behind upstream and restructures the entire agent crate.

@@ -440,6 +440,11 @@ async fn main() -> Result<()> {
         effective_account,
         cfg.app_tracking,
         cfg.update_repo.clone(),
+        crate::breaks::BreakPolicy {
+            interval_minutes: cfg.break_interval_minutes,
+            reset_after_idle_secs: 300,
+            break_minutes: cfg.break_duration_minutes,
+        },
     );
 
     // SIGTERM: notify systemd STOPPING=1 then exit.

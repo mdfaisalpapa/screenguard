@@ -14,6 +14,7 @@ use crate::state::AppState;
 pub mod auth;
 pub mod agents;
 pub mod apps;
+pub mod audit;
 pub mod extra;
 pub mod profiles;
 pub mod settings;
@@ -29,6 +30,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/auth/login", post(auth::login));
 
     let protected = Router::new()
+        .route("/audit", get(audit::list_events))
         .route("/unifi", get(unifi::status))
         .route("/unifi/sync", post(unifi::sync))
         .route("/unifi/clients/{mac}", axum::routing::put(unifi::binding))

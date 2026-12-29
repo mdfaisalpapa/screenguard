@@ -46,6 +46,7 @@ pub async fn run() -> Result<()> {
     });
 
     let state = AppState::new(pool, jwt_secret, cfg.jwt_expiry_hours);
+    audit::ensure_table(&state.db).await?;
     unifi::init(&state.db).await?;
     unifi::spawn(state.clone());
 
