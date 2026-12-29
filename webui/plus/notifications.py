@@ -1,5 +1,7 @@
 """Multi-channel notification sender + interactive Telegram bot (one-tap approvals)."""
 
+import csv
+import io
 import json
 import logging
 import os
@@ -7,7 +9,7 @@ import threading
 import time
 import urllib.request
 
-from . import db
+from . import blocklists, db
 
 logger = logging.getLogger(__name__)
 
@@ -196,38 +198,306 @@ class TelegramBotPoller:
                 except Exception as e:
                     logger.warning("Telegram update error: %s", e)
 
+    def _tg_send_document(self, token: str, chat_id: str, filename: str, content: bytes, caption: str = ""):
+        boundary = "----ScreenGuardPlusBoundary"
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="caption"\r\n\r\n{caption}\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'
+            f"Content-Type: text/csv\r\n\r\n"
+        ).encode("utf-8") + content + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        try:
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{token}/sendDocument",
+                data=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20):
+                return True
+        except Exception as e:
+            logger.warning("Telegram sendDocument failed: %s", e)
+            return False
+
+    def _pid_by_short(self, short_id: str) -> tuple[str | None, str]:
+        for p in self.sg.profiles():
+            pid = str(p.get("id", ""))
+            if pid.startswith(short_id) or pid == short_id:
+                return pid, (p.get("display_name") or p.get("name") or pid)
+        return None, ""
+
+    def _main_menu(self) -> tuple[str, dict]:
+        profiles = self.sg.profiles()
+        rows = []
+        for p in profiles:
+            pid = str(p.get("id", ""))
+            short = pid[:8]
+            name = p.get("display_name") or p.get("name") or pid
+            st = self.sg.profile_status(pid) or {}
+            icon = "🔒" if st.get("locked") else "🟢"
+            rem = "unlimited" if st.get("unlimited") else f"{st.get('remaining_minutes', 0)}m"
+            rows.append([{"text": f"{icon} {name} ({rem})", "callback_data": f"m:p:{short}"}])
+        rows.append([
+            {"text": "📊 Status", "callback_data": "m:status"},
+            {"text": "⏳ Requests", "callback_data": "m:reqs"},
+        ])
+        rows.append([
+            {"text": "🧾 Audit Log", "callback_data": "m:audit"},
+            {"text": "📥 Export CSV", "callback_data": "m:csv"},
+        ])
+        return "*ScreenGuard Admin Panel*\nSelect a child or action:", {"inline_keyboard": rows}
+
+    def _profile_menu(self, pid: str, name: str) -> tuple[str, dict]:
+        short = pid[:8]
+        st = self.sg.profile_status(pid) or {}
+        bal = db.get_chore_balances().get(pid, 0)
+        icon = "🔒 Locked" if st.get("locked") else "🟢 Active"
+        rem = "unlimited" if st.get("unlimited") else f"{st.get('remaining_minutes', 0)}m left"
+        used = st.get("used_minutes", 0)
+        text = f"*{name}* — {icon}\nTime: {rem} ({used}m used)\nReward Bank: {bal}m"
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "+15m", "callback_data": f"pa:{short}:15"},
+                    {"text": "+30m", "callback_data": f"pa:{short}:30"},
+                    {"text": "-15m", "callback_data": f"pa:{short}:-15"},
+                ],
+                [
+                    {"text": "🔒 Lock", "callback_data": f"pl:{short}:lock"},
+                    {"text": "🔓 Unlock", "callback_data": f"pl:{short}:unlock"},
+                    {"text": "🏖️ Pass 1h", "callback_data": f"pl:{short}:pass60"},
+                ],
+                [
+                    {"text": "🎁 Chore Bank", "callback_data": f"m:cb:{short}"},
+                    {"text": "🛡️ Blocklists", "callback_data": f"m:bl:{short}"},
+                ],
+                [
+                    {"text": "📚 Focus Rules", "callback_data": f"m:fr:{short}"},
+                    {"text": "⬅️ Back", "callback_data": "m:home"},
+                ],
+            ]
+        }
+        return text, kb
+
+    def _chore_menu(self, pid: str, name: str) -> tuple[str, dict]:
+        short = pid[:8]
+        bal = db.get_chore_balances().get(pid, 0)
+        text = f"*Chore / Reward Bank — {name}*\nCurrent balance: *{bal}m*"
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "+15m Bank", "callback_data": f"cb:{short}:15"},
+                    {"text": "+30m Bank", "callback_data": f"cb:{short}:30"},
+                ],
+                [
+                    {"text": "Redeem 15m", "callback_data": f"cr:{short}:15"},
+                    {"text": "Redeem 30m", "callback_data": f"cr:{short}:30"},
+                ],
+                [{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}],
+            ]
+        }
+        return text, kb
+
+    def _blocklist_menu(self, pid: str, name: str) -> tuple[str, dict]:
+        short = pid[:8]
+        rows = []
+        for key, cat in blocklists.CATEGORIES.items():
+            rows.append([
+                {"text": f"⛔ Block {cat['label']}", "callback_data": f"bl:{short}:{key}:1"},
+                {"text": "✅ Allow", "callback_data": f"bl:{short}:{key}:0"},
+            ])
+        rows.append([{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}])
+        return f"*Category Blocklists — {name}*", {"inline_keyboard": rows}
+
+    def _focus_menu(self, pid: str, name: str) -> tuple[str, dict]:
+        short = pid[:8]
+        with db.connect() as conn:
+            rules = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM focus_rules WHERE profile_id = ? ORDER BY id DESC", (pid,)).fetchall()
+            ]
+        rows = []
+        lines = [f"*Focus Rules — {name}*"]
+        for r in rules:
+            state = "ON" if r["enabled"] else "OFF"
+            lines.append(f"• {r['name']} ({r['start_hhmm']}–{r['end_hhmm']}) — *{state}*")
+            rows.append([{"text": f"Toggle {r['name']} ({state})", "callback_data": f"ft:{short}:{r['id']}"}])
+        if not rules:
+            lines.append("No rules configured yet (add them in `/plus`).")
+        rows.append([{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}])
+        return "\n".join(lines), {"inline_keyboard": rows}
+
+    def _edit_menu(self, token: str, chat_id: str, msg_id: int | None, text: str, markup: dict | None = None):
+        payload: dict = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
+        if markup:
+            payload["reply_markup"] = markup
+        if msg_id:
+            payload["message_id"] = msg_id
+            self._tg_call(token, "editMessageText", payload)
+        else:
+            self._tg_call(token, "sendMessage", payload)
+
+    def _build_csv_bytes(self) -> bytes:
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT snap_date, profile_name, used_seconds, remaining_seconds, limit_seconds, is_locked "
+                "FROM usage_snapshots ORDER BY snap_date DESC, profile_name"
+            ).fetchall()
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["date", "profile", "used_min", "remaining_min", "limit_min", "locked"])
+        for r in rows:
+            w.writerow([r["snap_date"], r["profile_name"], r["used_seconds"] // 60, r["remaining_seconds"] // 60, r["limit_seconds"] // 60, bool(r["is_locked"])])
+        return buf.getvalue().encode("utf-8")
+
     def _handle_callback(self, token: str, allowed_chats: set[str], cb: dict):
         chat_id = str(cb.get("message", {}).get("chat", {}).get("id", ""))
         if chat_id not in allowed_chats:
             return
         cb_id = cb.get("id")
+        msg_id = cb.get("message", {}).get("message_id")
         data = cb.get("data", "")
         parts = data.split(":")
-        reply = "Unknown action"
-        if len(parts) == 4 and parts[0] == "tr":
+        toast = "Done"
+        edit_pair: tuple[str, dict] | None = None
+
+        # ── Navigation menus ──
+        if data == "m:home":
+            edit_pair = self._main_menu()
+        elif data == "m:status":
+            edit_pair = self._main_menu()
+            toast = "Refreshed"
+        elif data == "m:reqs":
+            reqs = self.sg.time_requests()
+            if not reqs:
+                edit_pair = ("*Pending Time Requests*\nNone right now.", {"inline_keyboard": [[{"text": "⬅️ Back", "callback_data": "m:home"}]]})
+            else:
+                q = reqs[0]
+                qid = str(q.get("id", ""))
+                reason = q.get("reason") or "Extra time"
+                mins = q.get("requested_minutes") or q.get("minutes") or "?"
+                kb = time_request_buttons(qid)
+                kb["inline_keyboard"].append([{"text": "⬅️ Back", "callback_data": "m:home"}])
+                edit_pair = (f"*Time Request*\nRequested: {mins}m\nReason: {reason}", kb)
+        elif data == "m:audit":
+            with db.connect() as conn:
+                rows = conn.execute("SELECT actor, action, target, details FROM audit_log ORDER BY id DESC LIMIT 10").fetchall()
+            lines = ["*Recent Audit Log*"] + [f"• `{r['actor']}` {r['action']} {r['target']} {r['details']}" for r in rows]
+            edit_pair = ("\n".join(lines) if rows else "*Audit Log*\nEmpty.", {"inline_keyboard": [[{"text": "⬅️ Back", "callback_data": "m:home"}]]})
+        elif data == "m:csv":
+            ok = self._tg_send_document(token, chat_id, "screenguard-usage.csv", self._build_csv_bytes(), "ScreenGuard usage export")
+            toast = "CSV sent!" if ok else "Failed to send CSV"
+        elif len(parts) == 3 and parts[0] == "m" and parts[1] == "p":
+            pid, name = self._pid_by_short(parts[2])
+            if pid:
+                edit_pair = self._profile_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "m" and parts[1] == "cb":
+            pid, name = self._pid_by_short(parts[2])
+            if pid:
+                edit_pair = self._chore_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "m" and parts[1] == "bl":
+            pid, name = self._pid_by_short(parts[2])
+            if pid:
+                edit_pair = self._blocklist_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "m" and parts[1] == "fr":
+            pid, name = self._pid_by_short(parts[2])
+            if pid:
+                edit_pair = self._focus_menu(pid, name)
+        # ── Profile quick actions ──
+        elif len(parts) == 3 and parts[0] == "pa":
+            pid, name = self._pid_by_short(parts[1])
+            mins = int(parts[2])
+            if pid:
+                ok, info = self.sg.adjust_time(pid, mins, reason="Telegram menu")
+                db.log_audit("telegram", "adjust_time", name, f"{mins:+d}m -> {info}")
+                toast = f"{name}: {info}" if ok else f"Failed: {info}"
+                edit_pair = self._profile_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "pl":
+            pid, name = self._pid_by_short(parts[1])
+            act = parts[2]
+            if pid:
+                if act == "lock":
+                    ok, info = self.sg.lock_now(pid)
+                elif act == "unlock":
+                    ok, info = self.sg.unlock(pid)
+                else:
+                    ok, info = self.sg.give_pass(pid, 60)
+                db.log_audit("telegram", f"menu_{act}", name, info)
+                toast = f"{name}: {info}" if ok else f"Failed: {info}"
+                edit_pair = self._profile_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "cb":
+            pid, name = self._pid_by_short(parts[1])
+            mins = int(parts[2])
+            if pid:
+                bal = db.adjust_chore_bank(pid, mins, "Telegram chore reward")
+                db.log_audit("telegram", "chore_bank_add", name, f"+{mins}m -> {bal}m")
+                toast = f"Added +{mins}m to bank ({bal}m)"
+                edit_pair = self._chore_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "cr":
+            pid, name = self._pid_by_short(parts[1])
+            mins = int(parts[2])
+            if pid:
+                bal = db.get_chore_balances().get(pid, 0)
+                if mins > bal:
+                    toast = f"Not enough bank balance ({bal}m)"
+                else:
+                    ok, info = self.sg.adjust_time(pid, mins, reason="Telegram chore redeem")
+                    if ok:
+                        new_bal = db.adjust_chore_bank(pid, -mins, "Redeemed via Telegram")
+                        db.log_audit("telegram", "chore_redeem", name, f"-{mins}m -> {new_bal}m")
+                        toast = f"Redeemed {mins}m ({new_bal}m left)"
+                    else:
+                        toast = f"Failed: {info}"
+                edit_pair = self._chore_menu(pid, name)
+        elif len(parts) == 4 and parts[0] == "bl":
+            pid, name = self._pid_by_short(parts[1])
+            cat = blocklists.CATEGORIES.get(parts[2])
+            blocked = parts[3] == "1"
+            if pid and cat:
+                cnt = sum(1 for d in cat["domains"] if self.sg.set_domain_blocked(pid, d, blocked))
+                db.log_audit("telegram", "blocklist_block" if blocked else "blocklist_allow", name, f"{cat['label']} ({cnt})")
+                toast = f"{'Blocked' if blocked else 'Allowed'} {cnt} {cat['label']} sites"
+                edit_pair = self._blocklist_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "ft":
+            pid, name = self._pid_by_short(parts[1])
+            rid = int(parts[2])
+            if pid:
+                with db.connect() as conn:
+                    row = conn.execute("SELECT enabled FROM focus_rules WHERE id = ?", (rid,)).fetchone()
+                    if row:
+                        new_val = 0 if row["enabled"] else 1
+                        conn.execute("UPDATE focus_rules SET enabled = ? WHERE id = ?", (new_val, rid))
+                        db.log_audit("telegram", "focus_toggle", str(rid), f"enabled={new_val}")
+                        toast = f"Focus rule {'enabled' if new_val else 'disabled'}"
+                edit_pair = self._focus_menu(pid, name)
+        # ── Legacy alert buttons ──
+        elif len(parts) == 4 and parts[0] == "tr":
             _, action, req_id, mins_s = parts
             mins = int(mins_s) if mins_s.isdigit() else 15
             ok, info = self.sg.decide_time_request(
                 req_id, "add" if action == "add" else "decline", None if action == "decline" else mins
             )
-            reply = f"{'Done' if ok else 'Failed'}: {info}"
-            db.log_audit("telegram", f"time_request_{action}", req_id, f"{mins}m -> {reply}")
+            toast = f"{'Done' if ok else 'Failed'}: {info}"
+            db.log_audit("telegram", f"time_request_{action}", req_id, f"{mins}m -> {toast}")
+            if msg_id:
+                old_text = cb.get("message", {}).get("text", "")
+                self._tg_call(token, "editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": f"{old_text}\n\n✅ {toast}"})
         elif len(parts) == 3 and parts[0] == "adj":
             _, pid, mins_s = parts
             mins = int(mins_s)
             ok, info = self.sg.adjust_time(pid, mins, reason="Telegram quick button")
-            reply = f"{'Done' if ok else 'Failed'}: {info}"
-            db.log_audit("telegram", "adjust_time", pid, f"{mins:+d}m -> {reply}")
+            toast = f"{'Done' if ok else 'Failed'}: {info}"
+            db.log_audit("telegram", "adjust_time", pid, f"{mins:+d}m -> {toast}")
+            if msg_id:
+                old_text = cb.get("message", {}).get("text", "")
+                self._tg_call(token, "editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": f"{old_text}\n\n✅ {toast}"})
 
-        self._tg_call(token, "answerCallbackQuery", {"callback_query_id": cb_id, "text": reply[:180]})
-        msg_id = cb.get("message", {}).get("message_id")
-        if msg_id:
-            old_text = cb.get("message", {}).get("text", "")
-            self._tg_call(
-                token,
-                "editMessageText",
-                {"chat_id": chat_id, "message_id": msg_id, "text": f"{old_text}\n\n✅ {reply}"},
-            )
+        self._tg_call(token, "answerCallbackQuery", {"callback_query_id": cb_id, "text": toast[:180]})
+        if edit_pair:
+            self._edit_menu(token, chat_id, msg_id, edit_pair[0], edit_pair[1])
 
     def _resolve_profile(self, query: str) -> tuple[str | None, str]:
         """Resolve a profile UUID or display name (case-insensitive) to (id, name)."""
@@ -262,12 +532,16 @@ class TelegramBotPoller:
         if cmd in ("/start", "/help"):
             send_telegram(
                 "ScreenGuard Plus Bot",
+                "/menu — Open interactive Admin Panel\n"
                 "/status — Show profile time remaining\n"
                 "/add <name|id> <minutes> — Add/remove time\n"
                 "/lock <name|id> — Lock session now\n"
                 "/unlock <name|id> — Unlock session\n"
                 "/pass <name|id> <minutes> — Grant temporary pass",
             )
+        elif cmd == "/menu":
+            text, kb = self._main_menu()
+            self._edit_menu(token, chat_id, None, text, kb)
         elif cmd == "/status":
             profiles = self.sg.profiles()
             if not profiles:
