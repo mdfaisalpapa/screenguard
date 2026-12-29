@@ -263,3 +263,15 @@ class ScreenGuardClient:
         if r is not None and r.ok:
             return True, "Update triggered"
         return False, (r.text[:160] if r is not None else "No response")
+
+    def get_daily_limits(self, profile_id: str) -> list[dict]:
+        data = self.get_json(f"/profiles/{profile_id}/daily-limits", {})
+        if isinstance(data, list):
+            return data
+        return data.get("limits", []) if isinstance(data, dict) else []
+
+    def set_daily_limits(self, profile_id: str, limits: list[dict]) -> tuple[bool, str]:
+        r = self.request("PUT", f"/profiles/{profile_id}/daily-limits", json={"limits": limits})
+        if r is not None and r.ok:
+            return True, "Daily limits updated"
+        return False, (r.text[:160] if r is not None else "No response")

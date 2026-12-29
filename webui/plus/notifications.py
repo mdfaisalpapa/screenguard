@@ -300,9 +300,12 @@ class TelegramBotPoller:
                 ],
                 [
                     {"text": "📚 Focus Rules", "callback_data": f"m:fr:{short}"},
-                    {"text": "🔄 Sync AdGuard", "callback_data": f"adg:{short}"},
+                    {"text": "📅 Daily Limit", "callback_data": f"m:dl:{short}"},
                 ],
-                [{"text": "⬅️ Back", "callback_data": "m:home"}],
+                [
+                    {"text": "🔄 Sync AdGuard", "callback_data": f"adg:{short}"},
+                    {"text": "⬅️ Back", "callback_data": "m:home"},
+                ],
             ]
         }
         return text, kb
@@ -366,6 +369,37 @@ class TelegramBotPoller:
         rows = [[{"text": label, "callback_data": f"sm:{short}:{code}"}] for code, label in PRESET_MESSAGES]
         rows.append([{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}])
         return f"*Send Desktop Message — {name}*", {"inline_keyboard": rows}
+
+    def _daily_limit_menu(self, pid: str, name: str) -> tuple[str, dict]:
+        short = pid[:8]
+        day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        current = {int(l["day_of_week"]): int(l["allowed_minutes"]) for l in self.sg.get_daily_limits(pid) if "day_of_week" in l and l.get("allowed_minutes") is not None}
+        summary = ", ".join(
+            f"{day_names[d]}: {current[d]}m" if d in current else f"{day_names[d]}: ∞"
+            for d in range(7)
+        )
+        text = f"*Daily Limits — {name}*\n{summary}\n\nSet *All Days* (or *Weekdays* / *Weekend*):"
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "All: 30m", "callback_data": f"dl:{short}:a:30"},
+                    {"text": "All: 1h", "callback_data": f"dl:{short}:a:60"},
+                    {"text": "All: 2h", "callback_data": f"dl:{short}:a:120"},
+                ],
+                [
+                    {"text": "All: 3h", "callback_data": f"dl:{short}:a:180"},
+                    {"text": "All: ∞", "callback_data": f"dl:{short}:a:-1"},
+                    {"text": "All: Block", "callback_data": f"dl:{short}:a:0"},
+                ],
+                [
+                    {"text": "Wkday: 1h", "callback_data": f"dl:{short}:w:60"},
+                    {"text": "Wkday: 2h", "callback_data": f"dl:{short}:w:120"},
+                    {"text": "Wkend: 3h", "callback_data": f"dl:{short}:e:180"},
+                ],
+                [{"text": "⬅️ Back", "callback_data": f"m:p:{short}"}],
+            ]
+        }
+        return text, kb
 
     def _app_groups_menu(self, pid: str, name: str) -> tuple[str, dict]:
         short = pid[:8]
@@ -606,6 +640,31 @@ class TelegramBotPoller:
             pid, name = self._pid_by_short(parts[2])
             if pid:
                 edit_pair = self._app_groups_menu(pid, name)
+        elif len(parts) == 3 and parts[0] == "m" and parts[1] == "dl":
+            pid, name = self._pid_by_short(parts[2])
+            if pid:
+                edit_pair = self._daily_limit_menu(pid, name)
+        elif len(parts) == 4 and parts[0] == "dl":
+            pid, name = self._pid_by_short(parts[1])
+            scope, mins = parts[2], int(parts[3])
+            if pid:
+                current = {
+                    int(l["day_of_week"]): int(l["allowed_minutes"])
+                    for l in self.sg.get_daily_limits(pid)
+                    if "day_of_week" in l and l.get("allowed_minutes") is not None
+                }
+                days = list(range(7)) if scope == "a" else ([0, 1, 2, 3, 4] if scope == "w" else [5, 6])
+                for d in days:
+                    if mins < 0:
+                        current.pop(d, None)
+                    else:
+                        current[d] = mins
+                payload = [{"day_of_week": d, "allowed_minutes": m} for d, m in sorted(current.items())]
+                ok, info = self.sg.set_daily_limits(pid, payload)
+                label = "unlimited" if mins < 0 else f"{mins}m"
+                db.log_audit("telegram", "daily_limits", name, f"{scope}={label} -> {info}")
+                toast = f"{name}: set {label}" if ok else f"Failed: {info}"
+                edit_pair = self._daily_limit_menu(pid, name)
         elif len(parts) == 3 and parts[0] == "ps":
             pid, name = self._pid_by_short(parts[1])
             mins = int(parts[2])
