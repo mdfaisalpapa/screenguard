@@ -1,3 +1,4 @@
+pub mod access;
 pub mod apps;
 pub mod child_usage;
 pub mod messages;

@@ -1,4 +1,5 @@
 pub mod api;
+pub mod audit;
 pub mod app_approvals;
 pub mod app_groups;
 pub mod app_usage;
@@ -10,6 +11,7 @@ pub mod notices;
 pub mod release_check;
 pub mod this_machine;
 pub mod remaining;
+pub mod shared_quota;
 pub mod state;
 pub mod ws;
 pub mod unifi;

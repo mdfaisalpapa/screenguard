@@ -2372,11 +2372,11 @@ pub(crate) async fn open_in_memory() -> DbPool {
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use common::models::LocalUser;
 
-    async fn test_pool() -> DbPool {
+    pub(crate) async fn test_pool() -> DbPool {
         open_in_memory().await
     }
 

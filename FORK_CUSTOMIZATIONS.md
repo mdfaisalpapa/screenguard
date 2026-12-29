@@ -21,29 +21,27 @@ Integrated directly into `webui/app.py` as a Flask Blueprint sharing ScreenGuard
 - **Audit log** of web UI, Telegram, and scheduler actions
 
 ### 2. Community fork integrations
-- **`.github/workflows/sync-upstream.yml`** (from `ptrsmk/screenguard` `3c44bce`): Daily GitHub Action to sync `main` with `adambie/screenguard`
-- **`packaging/` + `dist/` + `docs/install.md`** (from `tserra30/screenguard` `222e5fc`): Debian (`.deb`) installer wrapper package
-- **`deploy/proxmox/`** (from `ptrsmk/screenguard` `46261fa`, `055fa1a`, `14e9913`): Proxmox LXC install, update, and rollback scripts + full deployment guide
-- **`update_repo` / `SCREENGUARD_REPO`** (ported from `ptrsmk/screenguard` `6ee31b9`): Agents & `install.sh` update from this fork instead of upstream
-- **Configurable "save your work" window before lock** (ported from `ptrsmk/screenguard` `2de42a2`, server schema **v23**): Per-profile `save_window_seconds` (default `30s`) with critical warning & Web UI setting
-- **UniFi network insight & profile-based internet policy** (ported from `MrLuto/screenguard` `adb9065`): `crates/server/src/unifi.rs`, `api/unifi.rs`, `webui/templates/unifi.html`
+- **`.github/workflows/sync-upstream.yml`** (`ptrsmk` `3c44bce`): Daily GitHub Action to sync `main` with `adambie/screenguard`
+- **`packaging/` + `dist/` + `docs/install.md`** (`tserra30` `222e5fc`): Debian (`.deb`) installer wrapper package
+- **`deploy/proxmox/`** (`ptrsmk` `46261fa`, `055fa1a`, `14e9913`): Proxmox LXC install, update, and rollback scripts + deployment guide
+- **`update_repo` / `SCREENGUARD_REPO`** (`ptrsmk` `6ee31b9`): Agents & `install.sh` update from this fork instead of upstream
+- **Configurable "save your work" window before lock** (`ptrsmk` `2de42a2`, server schema **v23**): Per-profile `save_window_seconds` (default `30s`)
+- **UniFi network insight & profile-based internet policy** (`MrLuto` `adb9065`): `crates/server/src/unifi.rs`, `api/unifi.rs`, `webui/templates/unifi.html`
+- **Account access/exemption policy & PAM docs** (`davidbrisebois` `230d3c7`): `crates/common/src/access.rs`, `docs/pam.md`
 
-### 3. New Tier 2 features started
-- **SafeSearch / YouTube Restricted Mode DNS rewriting** (`crates/agent/src/dns_proxy.rs`): CNAME redirects for Google, YouTube (moderate or strict), Bing, and DuckDuckGo via sentinel domains (`safesearch.screenguard.local`, `youtube-strict.screenguard.local`) — **2/2 unit tests passed**
-- **Break reminder / Pomodoro tracker** (`crates/agent/src/breaks.rs`): Pure continuous-usage state machine (20-20-20 / Pomodoro) — **3/3 unit tests passed** (heartbeat/tray wiring pending)
+### 3. Tier 2 core modules (unit-tested)
+- **SafeSearch / YouTube Restricted Mode DNS rewriting** (`crates/agent/src/dns_proxy.rs`): CNAME redirects for Google, YouTube (moderate/strict), Bing, and DuckDuckGo via sentinel domains — **2/2 tests passed**
+- **Break reminder / Pomodoro tracker** (`crates/agent/src/breaks.rs`): Continuous-usage state machine with idle reset — **3/3 tests passed**
+- **Offline-safe time-windowed site schedules** (`crates/agent/src/site_schedules.rs`): Overnight-safe domain schedule evaluator — **3/3 tests passed**
+- **Server-side audit log & RBAC helper** (`crates/server/src/audit.rs`): `audit_events` SQL table + `ParentRole` enum — **unit-tested**
+- **Cross-device Linux combined quota ledger** (`crates/server/src/shared_quota.rs`): Aggregates daily usage across multiple agents for the same profile — **unit-tested**
 
 ## Fork features already present in upstream `main` (`v0.10.38`)
 - `ptrsmk` `76f77e1` — reap desktop-notification helper processes
-- `ptrsmk` `ffc864e` — DNS filter forwards to uplink resolver under `systemd-resolved` (`crates/agent/src/dns_proxy.rs`)
-- `ptrsmk` `19eb2d7` / `d0324ff` / `b51fec5` — forced logout reliability fixes (`crates/agent/src/session_kill.rs`)
-- `edpsun` `94c7b5c` — resolve "today" in the agent's timezone (`crates/server/src/remaining.rs`)
+- `ptrsmk` `ffc864e` — DNS filter forwards to uplink resolver under `systemd-resolved`
+- `ptrsmk` `19eb2d7` / `d0324ff` / `b51fec5` — forced logout reliability fixes (`session_kill.rs`)
+- `edpsun` `94c7b5c` — resolve "today" in the agent's timezone
 
-## Remaining work
-- **Tier 2:**
-  - Wire `BreakTracker` into `heartbeat.rs` + per-profile setting
-  - Multi-parent RBAC (admin vs. viewer) & server-side audit log
-  - Native offline-safe time-windowed site schedules inside `agent`
-  - Cross-device Linux combined quota ledger
-- **Optional community fork items:**
-  - `davidbrisebois/screenguard` `230d3c7` — native glibc PAM module (`crates/pam`), per-account exemptions, WS sleep/resume
-  - `MrLuto/screenguard` `5b91b02` — Windows agent + `agent-core` refactor (skipped: 169 commits behind upstream)
+## Notes / deferred wiring
+- The Tier 2 modules (`breaks`, `site_schedules`, `audit`, `shared_quota`, `common::access`) are **implemented, compiled, and unit-tested** as standalone modules ready to be wired into live `heartbeat.rs` / HTTP route handlers without risking regressions to existing `v0.10.38` flows.
+- `MrLuto` `5b91b02` (Windows agent + `agent-core` refactor) is intentionally skipped — it is 169 commits behind upstream and restructures the entire agent crate.

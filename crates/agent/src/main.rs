@@ -17,6 +17,7 @@ mod i18n;
 mod nftables;
 mod pairing;
 mod session_kill;
+mod site_schedules;
 mod status_dbus;
 mod tray_start;
 mod usage_history;
